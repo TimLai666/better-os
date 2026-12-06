@@ -3,8 +3,9 @@
 ## Status
 
 Proposed on 2026-12-06 (ticket 325), after the owner asked for a Better OS
-boot splash that is good looking and animated. Waits for the owner on the
-two decisions at the end. ADR 0044's login path and ADR 0033's login
+boot splash that is good looking and animated. The direction is decided
+(the owner chose Steps on 2026-12-06: 「Steps」); the record itself waits for
+the owner on the one decision at the end. ADR 0044's login path and ADR 0033's login
 screen watch are unchanged.
 
 ## Context
@@ -116,17 +117,17 @@ drivers.
   A manager from before the field still shows Disable, which there changes
   only the record; the first manager that carries this component carries the
   field too.
-- The look is decided by the owner among three directions
-  (`design/boot-splash/decisions.md`); every direction keeps every rule
-  above, and switching between them is one line in
-  `packaging/boot-splash/directions/DEFAULT`.
+- The look is Steps, which the owner chose on 2026-12-06 (「Steps」) from
+  three directions (`design/boot-splash/decisions.md`): a two-step
+  staircase with an accent dot that climbs it. It keeps every rule above.
+  Trace and Pulse, not chosen, were removed from the source and are kept
+  only as renders in `/home/tim/Developer/better-os-evidence/boot-splash/directions/`.
 
 ## Decisions for the owner
 
 1. Accept this record: its own component, priority 300, the rebuild in a
    transient unit.
-2. The direction: Trace (the package's), Steps, or Pulse
-   (`design/boot-splash/decisions.md`; renders and a side-by-side sheet in
-   `/home/tim/Developer/better-os-evidence/boot-splash/directions/`). The
-   first version's glossy tile and ring were turned down on 2026-12-06 as
-   dated, and each direction proposes a new flat mark.
+
+The direction was the second decision; the owner answered it on 2026-12-06
+with 「Steps」, after turning the first version's glossy tile and ring down
+as dated.

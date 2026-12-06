@@ -190,10 +190,10 @@ The login screen and the lock screen (`design/login-screen-spec.md`) are full-sc
 
 The boot splash (`design/boot-splash/decisions.md`, `engineering/specs/boot-splash.md`) is drawn by plymouth before any window exists, so it follows its own rules, decided after the owner turned a glossy first version down as dated (2026-12-06):
 
-- **One flat mark, white and at most one accent** (`#60cdff`), on one flat near-black (`#0a0a0b`, `#0b0e14`, or black); no tile, gradient, gloss, glow, bevel, shadow, or light sweep.
-- **The motion is the mark itself**, eased, once every two seconds: the line drawing itself (Trace), a dot climbing (Steps), a wave rising (Pulse). Never a separate spinner.
+- **One flat mark, white and at most one accent** (`#60cdff`), on one flat near-black (`#0b0e14`); no tile, gradient, gloss, glow, bevel, shadow, or light sweep.
+- **The motion is the mark itself**, eased, once every two seconds: in Steps, the direction the owner chose, an accent dot jumps up a two-step staircase and rests on top. Never a separate spinner.
 - **The wordmark "Better OS" is drawn as strokes**, a monoline grotesk with square-cut ends (`packaging/boot-splash/art/wordmark.svg`), so no font ships.
-- **The password field has no card**: a padlock and a quiet outlined field on the background, white dots. Text is plymouth's own, white.
+- **The password field has no card and no padlock**: a quiet outlined field on the mark's centre line, white dots. Text is plymouth's own, white.
 
 ## Components
 

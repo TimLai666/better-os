@@ -2,9 +2,8 @@
 
 **Blocked by:** none
 
-**Blocked:** on the owner: ADR 0048's two decisions (the record itself, and
-which of the three directions ships), and a real boot on the owner's
-machine.
+**Blocked:** on the owner: ADR 0048's remaining decision (the record
+itself), and a real boot on the owner's machine.
 
 ## Why
 
@@ -27,13 +26,14 @@ and comes back if this is removed. Ticket 139 itself is not edited here
 - `engineering/specs/boot-splash.md`, ADR 0048, and the design direction in
   `design/boot-splash/decisions.md` (reference, three directions, the
   choice).
-- Three two-step themes (`packaging/boot-splash/directions/`) with
-  `UseEndAnimation=false` and `UseFirmwareBackground=false` in all seven
-  modes, one flat background each; the package carries the one `DEFAULT`
-  names. The wordmark, padlock, field, dot and Caps Lock as SVG sources
-  (`packaging/boot-splash/art/`); each direction's flat mark and its 60
-  frames as formulas in `crates/boot-splash-art`, which makes the PNGs at
-  package build.
+- The two-step theme of the chosen direction, Steps
+  (`packaging/boot-splash/directions/steps.plymouth`, named by `DEFAULT`),
+  with `UseEndAnimation=false` and `UseFirmwareBackground=false` in all
+  seven modes and one flat background. The wordmark, the empty padlock
+  image, field, dot and Caps Lock as SVG sources
+  (`packaging/boot-splash/art/`); the flat mark and its 60 frames as
+  formulas in `crates/boot-splash-art`, which makes the PNGs at package
+  build.
 - The `better-boot-splash` package from `packaging/build-deb.sh`, its
   maintainer scripts (`packaging/maintainer/boot-splash.sh`: the
   `default.plymouth` alternative at 300, every initramfs rebuilt in a
@@ -59,7 +59,7 @@ and comes back if this is removed. Ticket 139 itself is not edited here
   manage displays" and plymouthd's `SIGRTMIN+21` is a fraction of a second
   (ticket 139's check). Removing it from Better Manager gives the previous
   splash back.
-- The owner has answered ADR 0048's decisions.
+- The owner has answered ADR 0048's remaining decision.
 
 ## Notes
 
@@ -84,3 +84,15 @@ and comes back if this is removed. Ticket 139 itself is not edited here
 - Two-step 24.004.60 has no HiDPI image lookup; at scale 2 the images are
   interpolated (spec, promise 7). A vignette was tried and dropped: scaled
   to the panel, its 8-bit steps showed as rings.
+- 2026-12-06, the owner chose Steps (「Steps」). It is the package's direction;
+  Trace and Pulse were removed from the source and kept as renders in
+  `/home/tim/Developer/better-os-evidence/boot-splash/directions/trace/` and
+  `pulse/`. Polished: wider treads (the middle one was narrower than the
+  dot), the dot centred on each tread's drawn top, hops that rise first and
+  clear each riser's corner (a test checks every frame), the wordmark 36 px
+  under the staircase and about as wide, no padlock so the password field
+  is on the mark's centre line, and the title and bar placed for 1366x768
+  too. Re-rendered in real plymouth: every mode (boot, message, password,
+  updates, system upgrade, firmware upgrade, reset, shutdown, restart) at
+  1920x1080 and 1366x768 scale 1 and 2880x1800 scale 2, in
+  `/home/tim/Developer/better-os-evidence/boot-splash/directions/steps/`.

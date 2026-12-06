@@ -63,8 +63,8 @@ The chevron tile is retired. Each direction proposes its own flat mark:
 
 | Direction | Mark | Motion (the mark itself) | Background | Why it is current |
 | --- | --- | --- | --- | --- |
-| **Trace** (default) | A monogram B drawn as one continuous line, square-cut ends, the lower bowl wider; white | The line draws itself from the foot of the stem around both bowls with a fast start that settles (quintic ease out, 1.1 s), holds 0.5 s, and fades back to a faint trace (0.4 s, ease in and out) | One flat near-black (#0a0a0b) | Monochrome, one line, no container: the mark is a drawing, not an icon. The motion is the mark being made, as Android's assembles; the rest is empty screen, as macOS's |
-| **Steps** | A staircase of two steps drawn in one white line, with a dot in the accent (#60cdff, DESIGN.md's dark accent) resting on the top tread: one step better | The dot fades in on the lowest tread, climbs two hops along eased arcs (0.5 s each), rests on top, and fades (each loop 2 s) | One flat cool near-black (#0b0e14) | A line and a dot, one accent, no container; the motion tells the idea of the name (better, a step at a time) instead of a generic spinner |
+| Trace | A monogram B drawn as one continuous line, square-cut ends, the lower bowl wider; white | The line draws itself from the foot of the stem around both bowls with a fast start that settles (quintic ease out, 1.1 s), holds 0.5 s, and fades back to a faint trace (0.4 s, ease in and out) | One flat near-black (#0a0a0b) | Monochrome, one line, no container: the mark is a drawing, not an icon. The motion is the mark being made, as Android's assembles; the rest is empty screen, as macOS's |
+| **Steps** (chosen) | A staircase of two steps drawn in one white line, with a dot in the accent (#60cdff, DESIGN.md's dark accent) resting on the top tread: one step better | The dot fades in on the lowest tread, climbs two hops along eased arcs (0.5 s each), rests on top, and fades (each loop 2 s) | One flat cool near-black (#0b0e14) | A line and a dot, one accent, no container; the motion tells the idea of the name (better, a step at a time) instead of a generic spinner |
 | **Pulse** | Five dots in a rising chevron, beside the wordmark in a horizontal lockup; white | A wave of light climbs from the outer dots to the apex (each dot swells and settles, 0.84 s) and rests | Black | A dot system rather than a pictorial logo, as Nothing's and Android's; the lockup reads as a product, the wave as "rising" |
 
 The wordmark "Better OS" is drawn as strokes (`packaging/boot-splash/art/wordmark.svg`):
@@ -73,18 +73,23 @@ and no third-party licence is added.
 
 ## Choice
 
-**Trace** is the package's direction (`packaging/boot-splash/directions/DEFAULT`).
-It has the most identity in the least: a single white line that forms the B
-each loop is unmistakably Better OS's and unlike any distribution's splash,
-it reads at a distance, and it needs no colour to be recognised. Steps
-tells the idea best but its staircase reads as an icon before it reads as a
-name; Pulse is the most
-restrained but the chevron of dots is close to a generic loading motif.
-The owner chooses; switching is one line in `DEFAULT`.
+**Steps.** The owner chose it on 2026-12-06 (「Steps」) from the three
+renders; this file had recommended Trace. Steps is now the package's
+direction (`packaging/boot-splash/directions/DEFAULT`), and Trace and Pulse
+were removed from the source; their renders stay in
+`/home/tim/Developer/better-os-evidence/boot-splash/directions/`.
+
+Polish after the choice: the treads are wide enough for the dot (the middle
+one was narrower than it), the dot rests over the middle of each tread's
+drawn top, each hop rises quickly and travels with a smooth start and stop
+so the dot clears the riser's corner and lands rather than slides, the
+wordmark is set 36 px under the staircase's foot and about as wide, and
+the password field has no padlock beside it, so it stands on the same
+centre line as the mark.
 
 ## Shared by all three
 
-- **Password:** no card. A padlock and a quiet outlined field (white at 6%
+- **Password:** no card. A quiet outlined field (white at 6%
   fill, 28% edge, 6 px corners) on the background, white dots for what is
   typed, the prompt under it in plymouth's label. The accent bar and the
   light field of the first version are gone.

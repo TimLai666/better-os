@@ -5,17 +5,58 @@
 //! output that depends on nothing but the source.
 
 use boot_splash_art::directions::{
-    STEPS_PATH, TRACE_PATH, WORDMARK_GRID, dot_state, pulse_brightness, trace_state,
+    DOT_RADIUS, STEPS_PATH, STEPS_STROKE, TREADS, WORDMARK_GRID, dot_state,
 };
 use boot_splash_art::{
-    DEFAULT_FILE, DIRECTIONS, FRAMES, MODES, Motion, Scene, Screen, THEME_NAME, Theme, compose,
+    DEFAULT_FILE, DIRECTIONS, FRAMES, MODES, Scene, Screen, THEME_NAME, Theme, compose,
     default_direction, direction, frame_svg, theme_images,
 };
 
 #[test]
-fn the_default_names_a_direction() {
+fn the_default_is_the_owners_choice() {
+    // The owner chose Steps on 2026-12-06.
     assert!(direction(DEFAULT_FILE.trim()).is_some());
-    assert_eq!(default_direction().name, "trace");
+    assert_eq!(default_direction().name, "steps");
+}
+
+#[test]
+fn the_dot_rests_on_each_tread_and_clears_each_riser() {
+    // The staircase's treads, as drawn: (left end, right end, top) of each
+    // tread's upper face, from `STEPS_PATH` with its stroke.
+    let half = STEPS_STROKE / 2.0;
+    let faces = [
+        (6.0, 22.0 - half, 52.0 - half),
+        (22.0 + half, 40.0 - half, 38.0 - half),
+        (40.0 + half, 58.0, 24.0 - half),
+    ];
+    for ((x, y), (left, right, top)) in TREADS.iter().zip(faces) {
+        assert!(
+            (x - (left + right) / 2.0).abs() < 0.01,
+            "the dot sits over the middle of {left}..{right}"
+        );
+        assert!(
+            (y + DOT_RADIUS - top).abs() < 0.01,
+            "the dot touches the tread at {top}"
+        );
+    }
+    // While it hops, the dot never cuts into a riser's outer corner.
+    let corners = [(22.0 + half, 38.0 - half), (40.0 + half, 24.0 - half)];
+    for frame in 0..FRAMES {
+        let ((x, y), opacity) = dot_state(frame as f64 / FRAMES as f64);
+        if opacity == 0.0 {
+            continue;
+        }
+        for (cx, cy) in corners {
+            let inside_riser =
+                x + DOT_RADIUS > cx - STEPS_STROKE && x - DOT_RADIUS < cx && y + DOT_RADIUS > cy;
+            assert!(
+                !inside_riser,
+                "frame {frame}: the dot at ({x:.1}, {y:.1}) cuts the riser at ({cx}, {cy})"
+            );
+        }
+    }
+    // At rest it is on the top tread, as in the still mark.
+    assert_eq!(dot_state(0.75).0, TREADS[2]);
 }
 
 #[test]
@@ -191,13 +232,7 @@ fn each_direction_stays_small() {
 
 #[test]
 fn every_loop_ends_where_it_starts() {
-    // Trace: the drawn line fades to nothing by the loop's end, and starts
-    // from nothing.
-    let (drawn, _) = trace_state(0.0);
-    assert!(drawn < 0.01);
-    let (_, bright) = trace_state(1.0 - 1e-9);
-    assert!(bright < 0.01);
-    // Steps: the dot is invisible at both ends of the loop, on the lowest
+    // The dot is invisible at both ends of the loop, on the lowest
     // tread at the start and on the top one at the end.
     let (start, start_opacity) = dot_state(0.0);
     let (end, end_opacity) = dot_state(1.0 - 1e-9);
@@ -213,10 +248,6 @@ fn every_loop_ends_where_it_starts() {
         );
     }
     assert!(STEPS_PATH.starts_with('M'));
-    // Pulse: every dot at rest at both ends.
-    for delay in [0.0, 0.1, 0.2] {
-        assert!((pulse_brightness(0.999, delay) - pulse_brightness(0.0, delay)).abs() < 0.05);
-    }
 }
 
 #[test]
@@ -301,14 +332,12 @@ fn the_marks_are_flat_and_one_colour() {
             }
         }
     }
-    assert!(TRACE_PATH.starts_with('M'));
-    assert_eq!(
-        DIRECTIONS
-            .iter()
-            .filter(|d| d.motion == Motion::Trace)
-            .count(),
-        1
-    );
+    // White and the one accent are the only colours in a frame besides the
+    // background that covers the mark.
+    let svg = frame_svg(default_direction(), 20).unwrap();
+    for fill in ["#ffffff", boot_splash_art::directions::ACCENT] {
+        assert!(svg.contains(fill), "{fill}");
+    }
     assert!(WORDMARK_GRID.0 > WORDMARK_GRID.1);
 }
 

@@ -22,12 +22,12 @@ MessageBelowAnimation=true
 # The password field, below the line where boot messages are written (two-step
 # has no way to take a message down, so the field must not sit under one).
 DialogHorizontalAlignment=.5
-DialogVerticalAlignment=.73
+DialogVerticalAlignment=.7
 # Updates, upgrades and resets: a title under the wordmark and a bar.
 TitleHorizontalAlignment=.5
-TitleVerticalAlignment=.7
+TitleVerticalAlignment=.72
 ProgressBarHorizontalAlignment=.5
-ProgressBarVerticalAlignment=.8
+ProgressBarVerticalAlignment=.81
 ProgressBarWidth=240
 ProgressBarHeight=3
 ProgressBarBackgroundColor=0x1c2330

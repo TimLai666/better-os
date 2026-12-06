@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 24" width="36" height="24">
-  <!-- The padlock beside the password field (lock.png). Original artwork for
-       this project, GPL-3.0-or-later. Two-step puts the field directly to the
-       right of this image, so the 12 pixels on the right are the gap. -->
-  <path d="M7 10 V7.5 A5 5 0 0 1 17 7.5 V10" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="2" stroke-linecap="round"/>
-  <rect x="4" y="10" width="16" height="12" rx="3" fill="#ffffff" fill-opacity="0.85"/>
-  <circle cx="12" cy="15.5" r="1.75" fill="#2b2b2b"/>
-  <rect x="11.25" y="15.5" width="1.5" height="3.5" rx="0.75" fill="#2b2b2b"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 36" width="1" height="36">
+  <!-- lock.png, deliberately empty. Two-step will not show a splash without
+       a lock image (show_splash_screen fails when it does not load), and it
+       puts the field directly to the right of it and centres the two
+       together (view_show_prompt). A padlock there would push the field off
+       the centre line the mark and the wordmark stand on, so the image is
+       one clear pixel wide and the prompt under the field says what it is
+       for. Original, GPL-3.0-or-later. -->
+  <rect width="1" height="36" fill="#000000" fill-opacity="0"/>
 </svg>
