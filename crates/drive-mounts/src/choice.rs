@@ -13,7 +13,9 @@ use crate::rules::Rules;
 /// Why a drive's choice cannot be changed here.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Locked {
-    /// The drive the system runs from.
+    /// A filesystem the running system has mounted for itself: `/`, a
+    /// system folder such as `/home` or `/boot/efi`, or swap (ticket 330).
+    /// Another partition on the same disk is not.
     SystemDrive,
     /// A line in `/etc/fstab` that Better OS did not write names it; that
     /// line decides, and Better OS never touches it.
@@ -98,15 +100,12 @@ pub fn names_of(drive: &Drive) -> Option<DriveNames> {
 /// A drive's choice, or `None` when it has none (a phone, a share, a drive
 /// with no UUID).
 pub fn setting(drive: &Drive, files: &SystemFiles) -> Option<AutoMount> {
-    // Any drive that holds the running system, a system folder or swap
-    // (ticket 171) is the system's, whatever kind of drive it is.
-    let held = !matches!(
-        drive.system_use,
-        crate::listing::SystemUse::Free
-            | crate::listing::SystemUse::Unknown
-            // The fstab line decides, and says so itself below.
-            | crate::listing::SystemUse::SystemTable
-    );
+    // A filesystem the running system has mounted for itself (ticket 171)
+    // is the system's, whatever kind of drive it is on. Only the volume
+    // counts (ticket 330): Windows' partition on the disk Linux runs from
+    // is the person's to mount or not, as it was before 0.2.17. An fstab
+    // line decides in its own words below.
+    let held = drive.volume_use.keeps_mounted();
     // An administrator's fstab line names it: that line is the reason, in
     // its own words, even when the drive is also mounted somewhere the
     // system keeps things.
@@ -225,11 +224,12 @@ pub fn follow_up(drive: &Drive, on: bool) -> FollowUp {
     let removable = matches!(drive.kind, DriveKind::Removable | DriveKind::Optical);
     match (&drive.mount_point, on) {
         (None, true) if removable && !drive.locked => FollowUp::Mount,
-        // Nothing of the running system is unmounted, nor a drive that
-        // cannot be told apart from one (ticket 171).
+        // Nothing of the running system is unmounted, nor a volume that
+        // cannot be told apart from one (ticket 171); another partition of
+        // the system's disk is (ticket 330).
         (Some(point), false)
             if drive.kind != DriveKind::System
-                && drive.system_use.permits_removal()
+                && drive.volume_use.permits_removal()
                 && !point.starts_with(crate::ids::MOUNT_BASE) =>
         {
             FollowUp::Unmount
@@ -258,6 +258,7 @@ mod tests {
             size: 1,
             ejectable: false,
             system_use: crate::listing::SystemUse::Free,
+            volume_use: crate::listing::SystemUse::Free,
             capacity: None,
             auto_mount: None,
             form: None,
@@ -384,7 +385,7 @@ mod tests {
 
     #[test]
     fn a_drive_holding_the_running_system_keeps_its_choice_and_its_mount() {
-        // `/home` on a USB disk, and a second partition of the system disk.
+        // `/home` on a USB disk, and `/` on one.
         for held in [
             crate::listing::SystemUse::SystemFolder {
                 path: "/home".into(),
@@ -392,7 +393,8 @@ mod tests {
             crate::listing::SystemUse::RunningSystem,
         ] {
             let mut disk = drive(DriveKind::Removable, Some("AB12"), true);
-            disk.system_use = held;
+            disk.system_use = held.clone();
+            disk.volume_use = held;
             let files = files("", "");
             assert_eq!(
                 setting(&disk, &files).and_then(|auto| auto.locked),
@@ -403,11 +405,39 @@ mod tests {
         // Unknown is never unmounted either, but its choice stays its own.
         let mut doubtful = drive(DriveKind::Removable, Some("AB12"), true);
         doubtful.system_use = crate::listing::SystemUse::Unknown;
+        doubtful.volume_use = crate::listing::SystemUse::Unknown;
         assert_eq!(follow_up(&doubtful, false), FollowUp::Nothing);
         assert_eq!(
             setting(&doubtful, &files("", "")).and_then(|auto| auto.locked),
             None
         );
+    }
+
+    /// Ticket 330: Windows' partition on the disk Linux runs from. The
+    /// disk holds the running system; the partition is the person's, off
+    /// until turned on, and unmounted when turned off.
+    #[test]
+    fn another_system_s_partition_on_the_system_disk_is_the_person_s_choice() {
+        let mut windows = drive(DriveKind::Internal, Some("01D9"), true);
+        windows.mount_point = Some("/media/tim/OS".into());
+        windows.system_use = crate::listing::SystemUse::RunningSystem;
+        windows.volume_use = crate::listing::SystemUse::Free;
+        let none = files(
+            "UUID=286dc6c1 / ext4 errors=remount-ro 0 1\nUUID=5227-E38C /boot/efi vfat umask=0077 0 1\n/swapfile none swap sw 0 0\n",
+            "",
+        );
+        assert_eq!(setting(&windows, &none), Some(AutoMount::open(false)));
+        assert_eq!(follow_up(&windows, false), FollowUp::Unmount);
+        // Turned on in Better OS's block: on, and still changeable.
+        let entry = Entry::new("01D9", "ntfs", None).unwrap().line();
+        let ours = files(&format!("{BEGIN}\n{entry}\n{END}\n"), "");
+        assert_eq!(setting(&windows, &ours), Some(AutoMount::open(true)));
+        // Not mounted and off: not in the sidebar, and not locked.
+        windows.mount_point = None;
+        let mut list = vec![windows];
+        apply(&mut list, &none);
+        assert_eq!(list[0].auto_mount, Some(AutoMount::open(false)));
+        assert!(!shown(&list[0]));
     }
 
     #[test]

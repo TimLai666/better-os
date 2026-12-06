@@ -223,6 +223,7 @@ fn device(mounted: bool) -> SidebarKind {
         mounted,
         ejectable: true,
         formattable: true,
+        unmountable: false,
         auto_mount: AutoMountLine::None,
         failed: false,
         withheld: None,
@@ -249,6 +250,7 @@ fn a_drive_s_menu_turns_mounting_automatically_on_and_off() {
         mounted: !failed,
         ejectable: false,
         formattable: false,
+        unmountable: false,
         auto_mount,
         failed,
         withheld: None,
@@ -337,6 +339,7 @@ fn listed(kind: DriveKind, system_use: SystemUse, ejectable: bool) -> Drive {
         uuid: Some("ROOT".into()),
         size: 128_000_000_000,
         ejectable,
+        volume_use: system_use.clone(),
         system_use,
         capacity: None,
         auto_mount: None,
@@ -382,21 +385,83 @@ fn the_running_system_on_a_usb_drive_offers_neither_eject_nor_format_and_says_wh
 }
 
 #[test]
-fn a_second_partition_of_the_system_disk_is_the_system_s_too() {
+fn a_second_partition_of_the_system_disk_keeps_its_disk_but_can_be_unmounted() {
     // A data partition on the USB drive the system runs from: an ordinary
-    // removable drive to UDisks2, held because its drive holds `/`.
+    // removable drive to UDisks2. Its disk holds `/`, so the disk is never
+    // ejected or formatted; the partition is not the system's (ticket 330).
     let mut data = listed(DriveKind::Removable, SystemUse::RunningSystem, false);
+    data.volume_use = SystemUse::Free;
     data.mount_point = Some("/media/me/DATA".into());
     let mut row = service_row(SystemUse::RunningSystem);
     row.mount_point = Some("/media/me/DATA".into());
-    let lines = sidebar_menu(device_row_kind(&row, Some(&data)), &EN_US);
-    assert!(!commands(&lines).contains(&M::Eject));
-    assert!(!commands(&lines).contains(&M::Format));
+    for (copy, line) in [
+        (
+            &EN_US,
+            "This partition is on the same disk as the running system, so the disk can't be ejected or formatted.",
+        ),
+        (
+            &ZH_TW,
+            "這個分割區和正在執行的系統在同一顆磁碟上，所以不能退出或格式化這顆磁碟。",
+        ),
+    ] {
+        let lines = sidebar_menu(device_row_kind(&row, Some(&data)), copy);
+        assert!(!commands(&lines).contains(&M::Eject));
+        assert!(!commands(&lines).contains(&M::Format));
+        assert!(enabled(&lines, M::Unmount));
+        assert_eq!(notes(&lines), [line]);
+    }
     assert_eq!(
         Withheld::of(&SystemUse::SystemFolder {
             path: "/home".into()
         }),
         Some(Withheld::SystemFolder)
+    );
+}
+
+/// Ticket 330, the owner's machine: Windows' NTFS partition on the NVMe
+/// disk Zorin OS runs from, mounted on demand at `/media/tim/OS`. The disk
+/// is never ejected or formatted; the partition is unmounted on its own, and
+/// its "Mount automatically" is the person's.
+#[test]
+fn windows_beside_the_running_system_offers_unmount_and_says_why_not_eject() {
+    let mut windows = listed(DriveKind::Internal, SystemUse::RunningSystem, false);
+    windows.volume_use = SystemUse::Free;
+    windows.mount_point = Some("/media/tim/OS".into());
+    windows.auto_mount = Some(drive_mounts::choice::AutoMount {
+        on: false,
+        locked: None,
+        failure: None,
+    });
+    let lines = sidebar_menu(drive_row_kind(&windows), &EN_US);
+    assert!(enabled(&lines, M::Unmount));
+    assert!(!commands(&lines).contains(&M::Eject));
+    assert!(!commands(&lines).contains(&M::Format));
+    assert_eq!(checked(&lines, M::MountAutomatically), Some((false, true)));
+    assert_eq!(
+        notes(&lines),
+        [
+            "This partition is on the same disk as the running system, so the disk can't be ejected or formatted."
+        ]
+    );
+    // Not mounted: Mount, never Unmount.
+    windows.mount_point = None;
+    let lines = sidebar_menu(drive_row_kind(&windows), &EN_US);
+    assert!(enabled(&lines, M::Mount));
+    assert!(!commands(&lines).contains(&M::Unmount));
+    // Better OS's own mount of it is its choice's to undo, not Unmount's.
+    windows.mount_point = Some("/mnt/better-os/01D9".into());
+    assert!(!commands(&sidebar_menu(drive_row_kind(&windows), &EN_US)).contains(&M::Unmount));
+    // `/home` on a partition of that disk: the system's, not unmounted.
+    let mut home = listed(DriveKind::Internal, SystemUse::RunningSystem, false);
+    home.volume_use = SystemUse::SystemFolder {
+        path: "/home".into(),
+    };
+    home.mount_point = Some("/home".into());
+    let lines = sidebar_menu(drive_row_kind(&home), &EN_US);
+    assert!(!commands(&lines).contains(&M::Unmount));
+    assert_eq!(
+        notes(&lines),
+        ["This drive holds the running system, so it can't be ejected or formatted."]
     );
 }
 

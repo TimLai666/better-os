@@ -57,9 +57,14 @@ pub struct Drive {
     /// Whether it can be ejected (a removable or optical drive that holds
     /// nothing of the running system).
     pub ejectable: bool,
-    /// What of the running system is on its drive (ticket 171): Eject,
-    /// Format and unmounting are offered only for `Free`.
+    /// What of the running system is on its drive, the whole disk (ticket
+    /// 171): Eject, power-off and Format are offered only for `Free`.
     pub system_use: SystemUse,
+    /// What the running system uses this filesystem for (ticket 330): it is
+    /// unmounted, and its "Mount automatically" choice is the person's, only
+    /// when `Free`. Windows' partition on the disk Linux runs from is free
+    /// here and held in [`Drive::system_use`].
+    pub volume_use: SystemUse,
     /// How full it is: `None` until read, and for a drive that is not
     /// mounted or did not answer.
     pub capacity: Option<Capacity>,
@@ -454,10 +459,13 @@ pub fn drives_with_system(
             .filter(|path| !path.is_empty() && path != "/");
         // The running system's own volume holds it whatever the drive
         // lookup says; every other volume is what its drive holds.
-        let system_use = if is_system {
-            SystemUse::RunningSystem.strongest(system.of_device(device, devices))
+        let (system_use, volume_use) = if is_system {
+            (
+                SystemUse::RunningSystem.strongest(system.of_device(device, devices)),
+                SystemUse::RunningSystem.strongest(system.of_volume(device)),
+            )
         } else {
-            system.of_device(device, devices)
+            (system.of_device(device, devices), system.of_volume(device))
         };
         let kind = if is_system {
             DriveKind::System
@@ -481,6 +489,7 @@ pub fn drives_with_system(
                 known.mount_point = mount_point;
                 known.kind = kind;
                 known.system_use = known.system_use.clone().strongest(system_use.clone());
+                known.volume_use = known.volume_use.clone().strongest(volume_use.clone());
                 known.ejectable = known.ejectable && known.system_use.permits_removal();
                 known.key = device.address.object_path.clone();
                 known.object_path = Some(device.address.object_path.clone());
@@ -505,6 +514,7 @@ pub fn drives_with_system(
             ejectable: system_use.permits_removal()
                 && (removable || optical || drive_info.is_some_and(|drive| drive.ejectable)),
             system_use,
+            volume_use,
             capacity: None,
             auto_mount: None,
             form: (kind == DriveKind::Removable)
@@ -515,21 +525,25 @@ pub fn drives_with_system(
 }
 
 /// What the drive of the UDisks2 block `object_path` holds of the running
-/// system (ticket 171), asked of UDisks2 over `system` and of the kernel's
+/// system (ticket 171), and what the running system uses that volume itself
+/// for (ticket 330), asked of UDisks2 over `system` and of the kernel's
 /// mount table now. Blocking: for a worker thread such as the daemon's.
-pub fn system_use_now(system: &zbus::blocking::Connection, object_path: &str) -> SystemUse {
+pub fn system_use_now(
+    system: &zbus::blocking::Connection,
+    object_path: &str,
+) -> (SystemUse, SystemUse) {
     use storage_platform::traits::DeviceControl;
     let udisks = storage_platform::UDisks2::from_connection(system.inner().clone());
     let Ok(devices) = zbus::block_on(udisks.enumerate()) else {
-        return SystemUse::Unknown;
+        return (SystemUse::Unknown, SystemUse::Unknown);
     };
     let sources = udisks.system_sources();
     let found = SystemDrives::find(&devices, sources.as_ref());
     devices
         .iter()
         .find(|device| device.address.object_path == object_path)
-        .map_or(SystemUse::Unknown, |device| {
-            found.of_device(device, &devices)
+        .map_or((SystemUse::Unknown, SystemUse::Unknown), |device| {
+            (found.of_device(device, &devices), found.of_volume(device))
         })
 }
 
@@ -559,9 +573,32 @@ struct FixtureDrive {
     /// Why it did not mount, as systemd would say (`timeout`).
     failure: Option<String>,
     /// What of the running system its drive holds: `free`, `running_system`,
-    /// `swap`, `unknown`, or a system folder's path (`/home`). By default a
-    /// `system` fixture holds the running system and any other is free.
+    /// `swap`, `table`, `unknown`, or a system folder's path (`/home`). By
+    /// default a `system` fixture holds the running system and any other is
+    /// free.
     system_use: Option<String>,
+    /// What the running system uses the volume itself for, in the same
+    /// words (ticket 330): by default what `system_use` says, so a fixture
+    /// written before the two were told apart reads as it did. Windows on
+    /// the system's disk is `"system_use": "running_system", "volume_use":
+    /// "free"`.
+    volume_use: Option<String>,
+}
+
+/// A fixture's words for a [`SystemUse`].
+fn fixture_use(words: Option<&str>, kind: &str) -> SystemUse {
+    match words {
+        Some("free") => SystemUse::Free,
+        Some("running_system") => SystemUse::RunningSystem,
+        Some("swap") => SystemUse::Swap,
+        Some("table") => SystemUse::SystemTable,
+        Some("unknown") => SystemUse::Unknown,
+        Some(path) if path.starts_with('/') => SystemUse::SystemFolder {
+            path: PathBuf::from(path),
+        },
+        _ if kind == "system" => SystemUse::RunningSystem,
+        _ => SystemUse::Free,
+    }
 }
 
 /// The drives a fixture file names, unsorted.
@@ -576,17 +613,14 @@ pub fn fixture_drives(path: &Path) -> Vec<Drive> {
         .into_iter()
         .enumerate()
         .map(|(index, fixture)| Drive {
-            system_use: match fixture.system_use.as_deref() {
-                Some("free") => SystemUse::Free,
-                Some("running_system") => SystemUse::RunningSystem,
-                Some("swap") => SystemUse::Swap,
-                Some("unknown") => SystemUse::Unknown,
-                Some(path) if path.starts_with('/') => SystemUse::SystemFolder {
-                    path: PathBuf::from(path),
-                },
-                _ if fixture.kind == "system" => SystemUse::RunningSystem,
-                _ => SystemUse::Free,
-            },
+            system_use: fixture_use(fixture.system_use.as_deref(), &fixture.kind),
+            volume_use: fixture_use(
+                fixture
+                    .volume_use
+                    .as_deref()
+                    .or(fixture.system_use.as_deref()),
+                &fixture.kind,
+            ),
             key: format!("fixture-{index}"),
             label: fixture.label,
             kind: match fixture.kind.as_str() {
@@ -646,6 +680,7 @@ mod tests {
             size: 263_000_000_000,
             ejectable: false,
             system_use: super::SystemUse::Free,
+            volume_use: super::SystemUse::Free,
             capacity: None,
             auto_mount: None,
             form: None,

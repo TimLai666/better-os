@@ -150,7 +150,7 @@ fn every_object_opens_with_the_header_its_large_copy_needs() {
         .copied()
         .filter(|p| p.kind() == Kind::Object)
         .collect();
-    assert_eq!(objects.len(), 89);
+    assert_eq!(objects.len(), 90);
     for picture in objects {
         assert!(
             picture.svg().starts_with(HEADER),
@@ -349,6 +349,113 @@ fn every_file_on_disk_is_in_the_set() {
             .map(|(path, _)| path.rsplit('/').next().unwrap().to_string())
             .collect();
         assert_eq!(on_disk, in_set, "{kind:?}");
+    }
+}
+
+/// The squares a drawing has: `rect`s as wide as they are high, and closed
+/// subpaths written `M x y h s v s H x z` (or with `V`), as (x, y, side).
+fn squares(parsed: &[Element]) -> Vec<(f32, f32, f32)> {
+    let mut found = Vec::new();
+    for element in parsed {
+        let number = |key: &str| element.attributes.get(key)?.parse::<f32>().ok();
+        if element.name == "rect"
+            && let (Some(x), Some(y), Some(w), Some(h)) =
+                (number("x"), number("y"), number("width"), number("height"))
+            && (w - h).abs() < 0.01
+        {
+            found.push((x, y, w));
+        }
+        if element.name == "path"
+            && let Some(d) = element.attributes.get("d")
+        {
+            for sub in d.split(['M', 'm']).skip(1) {
+                let mut spaced = String::new();
+                for c in sub.chars() {
+                    if c.is_ascii_alphabetic() {
+                        spaced.push(' ');
+                        spaced.push(c);
+                        spaced.push(' ');
+                    } else {
+                        spaced.push(c);
+                    }
+                }
+                let tokens: Vec<String> = spaced.split_whitespace().map(str::to_string).collect();
+                let value = |i: usize| tokens.get(i)?.parse::<f32>().ok();
+                let (Some(x), Some(y), Some(w), Some(down)) =
+                    (value(0), value(1), value(3), value(5))
+                else {
+                    continue;
+                };
+                let h = match tokens.get(4).map(String::as_str) {
+                    Some("v") => down,
+                    Some("V") => down - y,
+                    _ => continue,
+                };
+                if tokens.get(2).map(String::as_str) == Some("h") && (w - h).abs() < 0.01 {
+                    found.push((x, y, w));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether four of `squares` of one size stand in a two-by-two block with
+/// gaps narrower than a square: the four-pane window mark.
+fn has_four_pane_block(squares: &[(f32, f32, f32)]) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+    let at = |x: f32, y: f32, side: f32| {
+        squares
+            .iter()
+            .any(|&(ox, oy, os)| near(os, side) && near(ox, x) && near(oy, y))
+    };
+    squares.iter().any(|&(x, y, side)| {
+        // The square to its right, a gap narrower than a square away.
+        squares.iter().any(|&(rx, ry, rs)| {
+            let step = rx - x;
+            near(rs, side)
+                && near(ry, y)
+                && step >= side - 0.05
+                && step < 2.0 * side
+                && at(x, y + step, side)
+                && at(rx, y + step, side)
+                // A block inside a larger grid (three by three, the usual
+                // app grid) is no window mark.
+                && !at(x - step, y, side)
+                && !at(x + 2.0 * step, y, side)
+                && !at(x, y - step, side)
+                && !at(x, y + 2.0 * step, side)
+        })
+    })
+}
+
+/// Ticket 330: no Better OS picture carries another company's mark. The
+/// system drive used to stand under Microsoft's four-pane window logo, and
+/// the apps picture was four coloured tiles in the same block; neither may
+/// come back, in any colours. The system drive's mark is neutral, and the
+/// base it lends the running distribution's logo has no mark at all.
+#[test]
+fn no_object_carries_a_four_pane_window_mark() {
+    for &picture in Picture::ALL.iter().filter(|p| p.kind() == Kind::Object) {
+        assert!(
+            !has_four_pane_block(&squares(&elements(picture))),
+            "{} draws four squares in a two-by-two block",
+            picture.name()
+        );
+    }
+    // The checker sees the drawings it exists to refuse.
+    let old_system_drive = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M7.5 3h4.2v4.2H7.5zM12.3 3h4.2v4.2h-4.2zM7.5 7.8h4.2V12H7.5zM12.3 7.8h4.2V12h-4.2z" fill="#2f7de1"/></svg>"##;
+    let old_apps = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2" fill="#2f7de1"/><rect x="13" y="3" width="8" height="8" rx="2" fill="#f5a623"/><rect x="3" y="13" width="8" height="8" rx="2" fill="#1fae64"/><rect x="13" y="13" width="8" height="8" rx="2" fill="#e5484d"/></svg>"##;
+    for old in [old_system_drive, old_apps] {
+        assert!(has_four_pane_block(&squares(&parse(old).unwrap())));
+    }
+    assert_ne!(Picture::SystemDrive.svg(), old_system_drive);
+    // The base is the system drive's drive without its mark.
+    let base = elements(Picture::SystemDriveBase);
+    let full = elements(Picture::SystemDrive);
+    assert!(base.len() < full.len());
+    for (b, f) in base.iter().zip(&full).skip(1) {
+        assert_eq!(b.name, f.name);
     }
 }
 

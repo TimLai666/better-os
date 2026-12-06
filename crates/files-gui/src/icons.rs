@@ -236,14 +236,26 @@ pub fn folder_glyph(
     FolderGlyph::Folder
 }
 
-/// A drive's icon: its kind, and for a removable drive what it is.
-pub fn drive_row_icon(drive: &crate::drives::Drive) -> Picture {
+/// A drive's icon: its kind, and for a removable drive what it is. The
+/// running system's drive carries the running distribution's own logo when
+/// it names one (ticket 330, [`better_ui::icon_set::system_logo`]).
+pub fn drive_row_icon(drive: &crate::drives::Drive) -> better_ui::icon_set::Glyph {
+    drive_row_icon_with(drive, better_ui::icon_set::system_logo)
+}
+
+/// [`drive_row_icon`] with the logo lookup given, for tests.
+pub fn drive_row_icon_with(
+    drive: &crate::drives::Drive,
+    logo: impl FnOnce() -> Option<std::sync::Arc<std::path::Path>>,
+) -> better_ui::icon_set::Glyph {
     use crate::drives::RemovableForm as F;
+    use better_ui::icon_set::Glyph;
     match drive.form {
-        Some(F::Stick) => Picture::UsbDrive,
-        Some(F::Card) => Picture::MemoryCard,
-        Some(F::Disk) => Picture::ExternalDrive,
-        None => drive_icon(drive.kind),
+        Some(F::Stick) => Picture::UsbDrive.into(),
+        Some(F::Card) => Picture::MemoryCard.into(),
+        Some(F::Disk) => Picture::ExternalDrive.into(),
+        None if drive.kind == crate::drives::DriveKind::System => Glyph::SystemDrive(logo()),
+        None => drive_icon(drive.kind).into(),
     }
 }
 
@@ -273,6 +285,48 @@ mod tests {
         assert_eq!(drive_icon(K::Internal), Picture::Drive);
         assert_eq!(drive_icon(K::Removable), Picture::UsbDrive);
         assert_ne!(drive_icon(K::System), drive_icon(K::Internal));
+    }
+
+    /// Ticket 330: the running system's drive carries its own
+    /// distribution's logo, or the neutral system drive; another system's
+    /// partition (Windows beside Linux) is a plain drive.
+    #[test]
+    fn the_system_drive_carries_the_running_system_s_logo_and_windows_does_not() {
+        use crate::drives::{Drive, DriveKind};
+        use better_ui::icon_set::Glyph;
+        let drive = |kind: DriveKind| Drive {
+            key: "k".into(),
+            label: Some("OS".into()),
+            kind,
+            mount_point: None,
+            object_path: None,
+            device_path: None,
+            drive_object: None,
+            backing: None,
+            locked: false,
+            uuid: None,
+            size: 1,
+            ejectable: false,
+            system_use: crate::drives::SystemUse::RunningSystem,
+            volume_use: crate::drives::SystemUse::Free,
+            capacity: None,
+            auto_mount: None,
+            form: None,
+        };
+        let zorin: std::sync::Arc<std::path::Path> =
+            std::sync::Arc::from(std::path::Path::new("/usr/share/pixmaps/zorin-logo.svg"));
+        let system = drive(DriveKind::System);
+        assert!(matches!(
+            drive_row_icon_with(&system, || Some(zorin.clone())),
+            Glyph::SystemDrive(Some(logo)) if logo == zorin
+        ));
+        assert!(matches!(
+            drive_row_icon_with(&system, || None),
+            Glyph::SystemDrive(None)
+        ));
+        let windows = drive(DriveKind::Internal);
+        let glyph = drive_row_icon_with(&windows, || panic!("asked for a logo"));
+        assert_eq!(glyph.picture(), Some(Picture::Drive));
     }
 
     /// A USB stick, a memory card and an external disk each have their own

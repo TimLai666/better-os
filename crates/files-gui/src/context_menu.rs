@@ -61,6 +61,9 @@ pub enum MenuCommand {
     RemoveBookmark,
     Eject,
     Mount,
+    /// Unmounts one filesystem and leaves the drive powered (ticket 330):
+    /// an internal partition the desktop mounted on demand.
+    Unmount,
     Format,
     /// Turns the drive's "Mount automatically" on or off (ticket 127).
     MountAutomatically,
@@ -263,6 +266,9 @@ pub enum SidebarKind {
         ejectable: bool,
         /// Whether Format is offered (a device the storage service reports).
         formattable: bool,
+        /// Whether Unmount is offered (ticket 330): a mounted filesystem
+        /// the running system does not use, on a drive that has no Eject.
+        unmountable: bool,
         auto_mount: AutoMountLine,
         /// It is on and did not mount: Retry.
         failed: bool,
@@ -278,6 +284,9 @@ pub enum SidebarKind {
 /// [`crate::drives::system_use_of`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Withheld {
+    /// The partition itself is the person's, but the disk it is on holds
+    /// the running system (ticket 330): Windows beside Linux.
+    SystemDisk,
     RunningSystem,
     SystemFolder,
     Swap,
@@ -286,6 +295,18 @@ pub enum Withheld {
 }
 
 impl Withheld {
+    /// Why, for a row whose disk has `system` and whose own filesystem has
+    /// `volume` (unknown when only the storage service knows the row).
+    pub fn of_row(
+        system: &storage_platform::SystemUse,
+        volume: &storage_platform::SystemUse,
+    ) -> Option<Self> {
+        if volume.permits_removal() && system.keeps_mounted() {
+            return Some(Withheld::SystemDisk);
+        }
+        Self::of(system)
+    }
+
     /// `None` for a drive that holds nothing of the running system.
     pub fn of(system: &storage_platform::SystemUse) -> Option<Self> {
         use storage_platform::SystemUse as U;
@@ -302,6 +323,7 @@ impl Withheld {
     /// The one line the menu says, which is also what a refusal says.
     pub fn line(self, c: &'static Copy) -> &'static str {
         match self {
+            Withheld::SystemDisk => c.errors.system_disk,
             Withheld::RunningSystem => c.errors.system_running,
             Withheld::SystemFolder => c.errors.system_folder,
             Withheld::Swap => c.errors.system_swap,
@@ -343,14 +365,30 @@ pub fn device_row_kind(
 ) -> SidebarKind {
     let system = crate::drives::system_use_of(drive, Some(device));
     let free = system.permits_removal();
+    let volume = drive.map_or(storage_platform::SystemUse::Unknown, |drive| {
+        drive.volume_use.clone()
+    });
     SidebarKind::Device {
         mounted: device.mount_point.is_some(),
         ejectable: free,
         formattable: free,
+        unmountable: !free && drive.is_some_and(unmountable),
         auto_mount: drive.map_or(AutoMountLine::None, AutoMountLine::of),
         failed: drive.is_some_and(drive_mounts::choice::failed),
-        withheld: Withheld::of(&system),
+        withheld: Withheld::of_row(&system, &volume),
     }
+}
+
+/// Whether a listed filesystem may be unmounted on its own (ticket 330): it
+/// is mounted where the desktop mounts on demand (never `/`, never Better
+/// OS's own mounts under `/mnt/better-os`, which its choice owns), and the
+/// running system does not use it. Windows' partition beside Linux is.
+pub fn unmountable(drive: &drive_mounts::listing::Drive) -> bool {
+    drive.kind != drive_mounts::listing::DriveKind::System
+        && drive.volume_use.permits_removal()
+        && drive.mount_point.as_ref().is_some_and(|point| {
+            point != std::path::Path::new("/") && !point.starts_with(drive_mounts::ids::MOUNT_BASE)
+        })
 }
 
 /// What the menu of a drive row only the drive listing has is: a drive the
@@ -358,15 +396,17 @@ pub fn device_row_kind(
 /// phone) is never formatted from here.
 pub fn drive_row_kind(drive: &drive_mounts::listing::Drive) -> SidebarKind {
     let system = crate::drives::system_use_of(Some(drive), None);
+    let ejectable = drive.ejectable
+        && drive.kind != drive_mounts::listing::DriveKind::System
+        && system.permits_removal();
     SidebarKind::Device {
         mounted: drive.mount_point.is_some(),
-        ejectable: drive.ejectable
-            && drive.kind != drive_mounts::listing::DriveKind::System
-            && system.permits_removal(),
+        ejectable,
         formattable: false,
+        unmountable: !ejectable && unmountable(drive),
         auto_mount: AutoMountLine::of(drive),
         failed: drive_mounts::choice::failed(drive),
-        withheld: Withheld::of(&system),
+        withheld: Withheld::of_row(&system, &drive.volume_use),
     }
 }
 
@@ -408,6 +448,7 @@ pub fn sidebar_menu(kind: SidebarKind, c: &'static Copy) -> Vec<MenuLine> {
             mounted,
             ejectable,
             formattable,
+            unmountable,
             auto_mount,
             failed,
             withheld,
@@ -430,6 +471,8 @@ pub fn sidebar_menu(kind: SidebarKind, c: &'static Copy) -> Vec<MenuLine> {
             }
             if ejectable {
                 lines.push(MenuLine::new(M::Eject, c.device_eject, None));
+            } else if unmountable && mounted {
+                lines.push(MenuLine::new(M::Unmount, c.device_unmount, None));
             }
             if let AutoMountLine::Shown { on, changeable } = auto_mount {
                 lines.push(MenuLine::Separator);

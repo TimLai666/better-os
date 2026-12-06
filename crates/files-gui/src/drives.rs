@@ -183,6 +183,11 @@ pub fn drives_from_mounts(mounts: &MountTable, devices_known: bool) -> Vec<Drive
                 DriveKind::Network => SystemUse::Free,
                 _ => SystemUse::Unknown,
             },
+            volume_use: match kind {
+                DriveKind::System => SystemUse::RunningSystem,
+                DriveKind::Network => SystemUse::Free,
+                _ => SystemUse::Unknown,
+            },
             key: point.to_string_lossy().into_owned(),
             label: point
                 .file_name()
@@ -233,6 +238,7 @@ pub fn drives_from_gvfs(children: &[PathBuf]) -> Vec<Drive> {
                 // A phone or a server GVfs mounted holds nothing of the
                 // running system.
                 system_use: SystemUse::Free,
+                volume_use: SystemUse::Free,
                 key: path.to_string_lossy().into_owned(),
                 label: (!label.is_empty()).then_some(label),
                 kind,
@@ -644,7 +650,7 @@ async fn eject_through(
         .ok_or_else(|| failed("the drive is not a UDisks2 device".to_string()))?;
     // Asked again here, of what UDisks2 and the kernel say now, whatever
     // the window decided (ticket 171).
-    refuse_if_system(&devices, &object, system).map_err(failed)?;
+    refuse_if_system(&devices, &object, system, Reach::Drive).map_err(failed)?;
     let on_drive = |device: &PlatformDevice| match &drive.drive_object {
         Some(drive_object) => {
             let own = device.drive.as_ref().map(|info| info.object_path.as_str());
@@ -726,21 +732,31 @@ async fn eject_through(
     )
 }
 
-/// Refuses a drive that holds the running system, or that cannot be told
-/// apart from one, with the storage service's own key
-/// (`storage.system.running_system`, …).
+/// What an action takes away: the whole drive (Eject, power-off) or one
+/// filesystem on it (Unmount, ticket 330).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reach {
+    Drive,
+    Volume,
+}
+
+/// Refuses a drive that holds the running system, or a filesystem the
+/// running system uses, or one that cannot be told apart from either, with
+/// the storage service's own key (`storage.system.running_system`, …).
 fn refuse_if_system(
     devices: &[PlatformDevice],
     object: &str,
     system: &SystemSourcesRead,
+    reach: Reach,
 ) -> Result<(), String> {
     let sources = system();
     let found = SystemDrives::find(devices, sources.as_ref());
     let held = devices
         .iter()
         .find(|device| device.address.object_path == object)
-        .map_or(SystemUse::Unknown, |device| {
-            found.of_device(device, devices)
+        .map_or(SystemUse::Unknown, |device| match reach {
+            Reach::Drive => found.of_device(device, devices),
+            Reach::Volume => found.of_volume(device),
         });
     match held.refusal_detail() {
         Some(reason) => Err(reason),
@@ -958,7 +974,7 @@ impl DriveSources {
                     .enumerate()
                     .await
                     .map_err(|error| error.to_string())?;
-                refuse_if_system(&devices, &address.object_path, &reading)?;
+                refuse_if_system(&devices, &address.object_path, &reading, Reach::Volume)?;
                 udisks
                     .unmount(&address)
                     .await
@@ -1117,6 +1133,7 @@ fn system_drive_from_mounts() -> Drive {
         size: 0,
         ejectable: false,
         system_use: SystemUse::RunningSystem,
+        volume_use: SystemUse::RunningSystem,
         capacity: None,
         auto_mount: None,
         form: None,
