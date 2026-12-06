@@ -1060,11 +1060,11 @@ pub fn corner_depth(inset: Pixels, window: &Window, cx: &App) -> Pixels {
 }
 
 /// A vertical scrollbar for a scroll area that reaches a window's bottom
-/// corner: laid over the area's trailing edge, with its track ending the
-/// curve's depth at the thumb's 4px inset above the window's edge, so the
-/// thumb is whole and can be dragged at the end of the list (ticket 141).
-/// Put it beside the scroll area in a `relative()` parent and give the area
-/// `track_scroll(handle)`.
+/// corner: the kit's overlay scrollbar ([`super::scrollbar`]) laid over the
+/// area's trailing edge, with its track ending the curve's depth at the
+/// thumb's 3px inset above the window's edge, so the thumb is whole and can
+/// be dragged at the end of the list (ticket 141). Put it beside the scroll
+/// area in a `relative()` parent and give the area `track_scroll(handle)`.
 pub fn corner_scrollbar(
     handle: &gpui::ScrollHandle,
     window: &Window,
@@ -1075,9 +1075,12 @@ pub fn corner_scrollbar(
         .absolute()
         .top_0()
         .right_0()
-        .bottom(corner_depth(px(4.0), window, cx))
-        .w(px(16.0))
-        .child(gpui_component::scroll::Scrollbar::vertical(handle))
+        .bottom(corner_depth(px(super::scrollbar::THIN_INSET), window, cx))
+        .w(px(super::scrollbar::STRIP))
+        .child(super::scrollbar::Scrollbar::vertical(
+            "corner-scrollbar",
+            handle,
+        ))
 }
 
 /// Paints `child`, whose rows or items keep `inset` from its sides, so that

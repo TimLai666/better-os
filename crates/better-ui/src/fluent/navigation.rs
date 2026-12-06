@@ -864,10 +864,13 @@ impl RenderOnce for NavigationView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            // Rows end where the scrollbar starts (their own 4px margin and
-            // this make its 8px), so it never lies over a row's highlight,
-            // trailing action or badge. Kept whether or not the pane
-            // overflows, so nothing moves when it starts to.
+            // Rows end 8px before the pane's edge (their own 4px margin and
+            // this), so the scrollbar at rest, 3px wide and 3px in with its
+            // 1px outline, lies in that gap and never over a row's text,
+            // highlight, trailing action or badge; only while the pointer is
+            // over it does it widen over the rows' last 6px, as GTK's does.
+            // Kept whether or not the pane overflows, so nothing moves when
+            // it starts to.
             .pr(px(4.0))
             // With nothing under it the list reaches the window's bottom
             // leading corner: the curve's depth at the rows' 4px inset is
@@ -949,16 +952,12 @@ impl RenderOnce for NavigationView {
                     // stop the curve's depth at their inset above it.
                     .child(corner_clip(px(4.0), list))
                     .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .bottom(list_end)
-                            .w(px(8.0))
-                            .child(
-                                gpui_component::scroll::Scrollbar::vertical(&scroll)
-                                    .scrollbar_show(gpui_component::scroll::ScrollbarShow::Always),
-                            ),
+                        super::scrollbar::Scrollbar::vertical(
+                            super::child_id(&self.id, "scrollbar"),
+                            &scroll,
+                        )
+                        .show(super::scrollbar::Show::Always)
+                        .end(list_end),
                     ),
             )
             .child(footer);
