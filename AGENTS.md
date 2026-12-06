@@ -616,8 +616,15 @@ GUI or dependency compiles when the relevant command was not executed.
   of 89 did nothing against a commit at 108, quick ones of 139–1038 worked),
   which says only that acceleration was the fault. The journal's "gesture
   ended" lines carry the travel in units, the progress reached and the
-  threshold needed; tune from them. GNOME also commits a quick flick on its
-  velocity, and this recognizer does not (ticket 131).
+  threshold needed; tune from them. As GNOME does (`swipeTracker.js`, 0.6
+  units per ms over the 150 ms before the release), a swipe released moving
+  on at that speed commits whatever its length and one released moving back
+  at it cancels wherever it got to; `launcher-platform`'s recognizer has the
+  same rule, and the two must agree (`touchpad_gestures::recognizer::
+  velocity`, ticket 131). Estimated from the owner's recorded totals (ticket
+  131's notes), the quick swipes stay committed under this rule, and two
+  slow ones that worked on 0.2.17 (about 139 and 153 units) fall short of a
+  200-unit commit; that is unverified until the journal shows them.
 - Write the security review the libinput gesture path needs, or record that it
   will not be written. ADR 0008 made it a precondition and ADR 0012 keeps it: a
   user-session process that can read the touchpad can read the keyboard, and

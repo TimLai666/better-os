@@ -19,16 +19,20 @@
 //! few pixels of drift, produces no events at all. Without that rule a partial
 //! gesture flaps a surface open and shut, which Issue #3 forbids.
 //!
-//! **The value at release decides.** A gesture that went past the activation
-//! threshold and came back before the fingers lifted cancels; it does not
-//! commit. This is the same rule `launcher-platform`'s recognizer applies, and
-//! the two must agree because they are two halves of one interaction.
+//! **The value at release decides, unless the swipe is still moving fast.** A
+//! gesture that went past the activation threshold and came back before the
+//! fingers lifted cancels; it does not commit. A swipe released still moving
+//! at the commit speed is decided by that motion instead, as GNOME 46 decides
+//! its own (ticket 131, [`velocity`]): onwards commits whatever its length,
+//! back cancels. This is the same rule `launcher-platform`'s recognizer
+//! applies, and the two must agree because they are two halves of one
+//! interaction.
 //!
 //! **A contact count is never a weaker version of another one.** Changing the
 //! number of fingers mid-gesture cancels rather than degrading into a different
 //! gesture, and nothing is recognized again until every contact lifts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::definition::{Direction, GestureDefinition, GestureId, GestureShape};
 
@@ -144,18 +148,68 @@ pub struct RecognizerScale {
     pub rotate_turn: f32,
     /// How far a gesture must get before anything is emitted at all.
     pub arm_progress: f32,
+    /// The speed, in fractions of the pad per millisecond, at which an armed
+    /// swipe across commits when it is released whatever its length, and at
+    /// which one moving back cancels whatever its length (ticket 131,
+    /// GNOME 46's own rule: see [`velocity`]).
+    pub swipe_commit_speed_x: f32,
+    /// The same for a swipe up or down.
+    pub swipe_commit_speed_y: f32,
+    /// How far back from the release the speed is measured.
+    pub velocity_window_ms: u64,
+}
+
+/// GNOME 46's velocity rule for a touchpad swipe, which this recognizer
+/// applies at release (ticket 131).
+///
+/// `swipeTracker.js` in `libshell-14.so`: `EVENT_HISTORY_THRESHOLD_MS = 150`
+/// (line 18) and `VELOCITY_THRESHOLD_TOUCHPAD = 0.6` (line 25). Each update
+/// appends its motion along the swipe's axis (line 664); at the end the
+/// history is trimmed to the 150 ms before the release (line 720,
+/// `EventHistory.trim`, lines 61-66) and the speed is the motion after the
+/// first kept entry over the time between the first and last kept entries
+/// (`calculateVelocity`, lines 74-88), in unaccelerated units per
+/// millisecond, signed. `_getEndProgress` (lines 670-700) then decides a
+/// slower swipe by where it is (the nearest snap point), and a faster one by
+/// projecting its motion: a flick of at least 0.6 forward commits whatever
+/// its length (`_findPointForProjection`, lines 619-628, moves on from the
+/// starting point), and one of at least 0.6 back is projected back towards
+/// where it started. This recognizer takes the same two outcomes: forward
+/// at the commit speed commits, back at it cancels, slower is the value at
+/// release. One difference: when nothing in the history is as recent as the
+/// window (the fingers stopped for longer before lifting), GNOME's
+/// `findIndex` returns -1 and `splice(0, -1)` trims nothing, so the old
+/// motion still counts; here a stop that long leaves no speed, and the value
+/// at release decides.
+pub mod velocity {
+    /// GNOME's threshold, in unaccelerated units per millisecond.
+    pub const GNOME_46_COMMIT_UNITS_PER_MS: f32 = 0.6;
+    /// GNOME's history window.
+    pub const GNOME_46_WINDOW_MS: u64 = 150;
 }
 
 impl Default for RecognizerScale {
     fn default() -> Self {
+        let swipe_travel = 0.18;
+        // The commit speeds in pad fractions per millisecond, for a pad of
+        // the size `ingest::EventScale` gives it: GNOME's 0.6 units per ms
+        // over that many units to the pad. Written out from the same GNOME
+        // figures rather than read from `EventScale::default()`, which reads
+        // this struct's `swipe_travel`.
+        let committed = swipe_travel * crate::definition::GestureDefinition::DEFAULT_ACTIVATION;
+        let pad_x = crate::ingest::GNOME_46_SWIPE_WIDTH_UNITS / 2.0 / committed;
+        let pad_y = crate::ingest::GNOME_46_SWIPE_HEIGHT_UNITS / 2.0 / committed;
         Self {
-            swipe_travel: 0.18,
+            swipe_travel,
             pinch_travel: 0.06,
             hold_ms: 500,
             tap_ms: 200,
             tap_travel: 0.02,
             rotate_turn: 0.5,
             arm_progress: 0.10,
+            swipe_commit_speed_x: velocity::GNOME_46_COMMIT_UNITS_PER_MS / pad_x,
+            swipe_commit_speed_y: velocity::GNOME_46_COMMIT_UNITS_PER_MS / pad_y,
+            velocity_window_ms: velocity::GNOME_46_WINDOW_MS,
         }
     }
 }
@@ -258,12 +312,33 @@ pub enum TouchOutcome {
         progress: f32,
         needed: f32,
     },
-    /// A gesture armed and the fingers lifted short of its threshold.
+    /// A swipe released short of its threshold but moving on at least the
+    /// commit speed: committed by speed, as GNOME commits a quick flick.
+    /// `speed` is the release speed as a multiple of the commit speed.
+    CompletedBySpeed {
+        gesture: GestureId,
+        progress: f32,
+        needed: f32,
+        speed: f32,
+    },
+    /// A swipe released moving back at least at the commit speed: cancelled
+    /// wherever it was. `speed` is how many times the commit speed it was
+    /// moving back at.
+    FlickedBack {
+        gesture: GestureId,
+        progress: f32,
+        speed: f32,
+    },
+    /// A gesture armed and the fingers lifted short of its threshold, moving
+    /// slower than the commit speed. `speed` is the release speed as a
+    /// multiple of the commit speed (negative when moving back), or `None`
+    /// for a shape the speed rule does not apply to.
     ReleasedShort {
         gesture: GestureId,
         progress: f32,
         peak: f32,
         needed: f32,
+        speed: Option<f32>,
     },
     /// A gesture armed, got past its cancellation point, and was brought
     /// back below it before the fingers lifted.
@@ -357,6 +432,9 @@ pub struct Recognizer {
     /// towards: when nothing arms, that is the reason (ticket 131).
     cooling: Vec<usize>,
     closest_cooling: Option<(usize, f32)>,
+    /// Where the contacts were, by time, over the last velocity window of
+    /// the touch under way: what the release speed is measured from.
+    history: VecDeque<(u64, (f32, f32))>,
     /// How the current touch ended, once that is decided. Cleared when the
     /// next touch begins.
     outcome: Option<TouchOutcome>,
@@ -385,6 +463,7 @@ impl Recognizer {
             closest: None,
             cooling: Vec::new(),
             closest_cooling: None,
+            history: VecDeque::new(),
             outcome: None,
             touch: 0,
             last_outcome: None,
@@ -427,6 +506,57 @@ impl Recognizer {
         self.closest = None;
         self.cooling.clear();
         self.closest_cooling = None;
+        self.history.clear();
+    }
+
+    /// Keeps this frame's contact centre for the release speed, and drops
+    /// what is older than the velocity window behind it, as GNOME's
+    /// `EventHistory.append` does.
+    fn remember(&mut self, frame: &TouchFrame) {
+        self.history.push_back((frame.at_ms, frame.centroid()));
+        self.trim_history(frame.at_ms);
+    }
+
+    fn trim_history(&mut self, at_ms: u64) {
+        let oldest = at_ms.saturating_sub(self.scale.velocity_window_ms);
+        while self.history.front().is_some_and(|(at, _)| *at < oldest) {
+            self.history.pop_front();
+        }
+    }
+
+    /// A swipe's speed at release along its own direction, as a multiple of
+    /// its commit speed: positive onwards, negative back. `None` for a shape
+    /// the speed rule does not apply to. Measured as GNOME measures it: over
+    /// the frames in the window before the release, from the first of them
+    /// to the last, and zero with fewer than two or no time between them.
+    fn release_speed(&mut self, index: usize, at_ms: u64) -> Option<f32> {
+        let gesture = &self.definitions[index];
+        if gesture.shape != GestureShape::Swipe {
+            return None;
+        }
+        let direction = gesture.direction;
+        self.trim_history(at_ms);
+        let (Some((first_at, first)), Some((last_at, last))) =
+            (self.history.front().copied(), self.history.back().copied())
+        else {
+            return Some(0.0);
+        };
+        if last_at <= first_at {
+            return Some(0.0);
+        }
+        let elapsed = (last_at - first_at) as f32;
+        let (dx, dy) = (last.0 - first.0, last.1 - first.1);
+        let (onwards, commit) = match direction {
+            Some(Direction::Up) => (-dy, self.scale.swipe_commit_speed_y),
+            Some(Direction::Down) => (dy, self.scale.swipe_commit_speed_y),
+            Some(Direction::Left) => (-dx, self.scale.swipe_commit_speed_x),
+            Some(Direction::Right) => (dx, self.scale.swipe_commit_speed_x),
+            _ => return None,
+        };
+        if commit <= 0.0 {
+            return None;
+        }
+        Some(onwards / elapsed / commit)
     }
 
     pub fn definitions(&self) -> &[GestureDefinition] {
@@ -523,6 +653,8 @@ impl Recognizer {
         self.outcome = None;
         self.closest = None;
         self.closest_cooling = None;
+        self.history.clear();
+        self.remember(frame);
 
         let for_count: Vec<usize> = self
             .definitions
@@ -593,6 +725,7 @@ impl Recognizer {
     fn advance(&mut self, frame: &TouchFrame) -> Vec<GestureEvent> {
         let origin = self.origin.clone().expect("advance runs with an origin");
         let mut events = Vec::new();
+        self.remember(frame);
 
         let Some(active) = self.active.clone() else {
             // Nothing has armed yet. Of the candidates past the arming point
@@ -716,14 +849,42 @@ impl Recognizer {
                 let id = gesture.id.clone();
                 let activation = gesture.activation_threshold.get();
                 let cooldown = gesture.cooldown.as_millis();
-                // The value at release decides. A gesture that went far and
-                // came back does not commit.
-                if active.last >= activation {
-                    self.cooldown_until.insert(id.clone(), at_ms + cooldown);
-                    self.decide(TouchOutcome::Completed {
+                // A swipe still moving at the commit speed when the fingers
+                // lift is decided by that motion, as GNOME 46 decides its own
+                // (see [`velocity`]): onwards commits whatever its length,
+                // back cancels wherever it got to. Slower than that, the value
+                // at release decides, so a gesture that went far and came
+                // back slowly does not commit either.
+                let speed = self.release_speed(active.index, at_ms);
+                let flicked_on = speed.is_some_and(|speed| speed >= 1.0);
+                let flicked_back = speed.is_some_and(|speed| speed <= -1.0);
+                if flicked_back {
+                    self.decide(TouchOutcome::FlickedBack {
                         gesture: id.clone(),
                         progress: active.last,
-                        needed: activation,
+                        speed: -speed.unwrap_or_default(),
+                    });
+                    events.push(GestureEvent {
+                        gesture: id,
+                        kind: GestureEventKind::Cancel,
+                        progress: active.last,
+                        at_ms,
+                    });
+                } else if active.last >= activation || flicked_on {
+                    self.cooldown_until.insert(id.clone(), at_ms + cooldown);
+                    self.decide(if active.last >= activation {
+                        TouchOutcome::Completed {
+                            gesture: id.clone(),
+                            progress: active.last,
+                            needed: activation,
+                        }
+                    } else {
+                        TouchOutcome::CompletedBySpeed {
+                            gesture: id.clone(),
+                            progress: active.last,
+                            needed: activation,
+                            speed: speed.unwrap_or_default(),
+                        }
                     });
                     events.push(GestureEvent {
                         gesture: id,
@@ -737,6 +898,7 @@ impl Recognizer {
                         progress: active.last,
                         peak: active.peak,
                         needed: activation,
+                        speed,
                     });
                     events.push(GestureEvent {
                         gesture: id,
@@ -1245,14 +1407,37 @@ mod tests {
     #[test]
     fn a_gesture_released_short_of_the_threshold_cancels_rather_than_completing() {
         let mut recognizer = preset_recognizer();
+        // Slowly (200 ms a step): a quick one this short commits by its
+        // speed, which `a_quick_short_flick_commits_by_speed` covers.
+        let frames = synthetic::lift(synthetic::travel(
+            &gesture("overview"),
+            0.0,
+            0.4,
+            RecognizerScale::default(),
+            8,
+            200,
+        ));
+        let events = recognizer.replay(&frames);
+        assert_eq!(kinds(&events).last(), Some(&GestureEventKind::Cancel));
+        assert!(completed(&events).is_empty());
+    }
+
+    /// Ticket 131: the same short swipe made quickly commits by its speed,
+    /// as GNOME 46 commits a flick.
+    #[test]
+    fn a_quick_short_flick_commits_by_speed() {
+        let mut recognizer = preset_recognizer();
         let frames = synthetic::lift(synthetic::perform(
             &gesture("overview"),
             0.4,
             RecognizerScale::default(),
         ));
         let events = recognizer.replay(&frames);
-        assert_eq!(kinds(&events).last(), Some(&GestureEventKind::Cancel));
-        assert!(completed(&events).is_empty());
+        assert_eq!(completed(&events), vec!["overview"]);
+        assert!(matches!(
+            recognizer.last_outcome(),
+            Some(TouchOutcome::CompletedBySpeed { .. })
+        ));
     }
 
     #[test]
@@ -1539,17 +1724,23 @@ mod tests {
         ));
 
         let mut recognizer = preset_recognizer();
-        recognizer.replay(&synthetic::lift(synthetic::perform(&overview, 0.4, scale)));
+        // Slowly: 200 ms a step, so the release speed is far below the
+        // commit speed and the value at release decides.
+        recognizer.replay(&synthetic::lift(synthetic::travel(
+            &overview, 0.0, 0.4, scale, 8, 200,
+        )));
         match recognizer.last_outcome() {
             Some(TouchOutcome::ReleasedShort {
                 gesture,
                 progress,
                 peak,
                 needed,
+                speed,
             }) => {
                 assert_eq!(*gesture, id("overview"));
                 assert!((*progress - 0.4).abs() < 1e-3, "{progress}");
                 assert!((*peak - 0.4).abs() < 1e-3, "{peak}");
+                assert!(speed.is_some_and(|speed| speed < 1.0), "{speed:?}");
                 assert!((*needed - 0.6).abs() < 1e-6);
             }
             other => panic!("{other:?}"),

@@ -1181,7 +1181,14 @@ impl GestureScreen {
             return self.last_test.clone();
         };
         let scale = RecognizerScale::default();
-        let frames = synthetic::lift(synthetic::perform(&gesture, completion, scale));
+        // A gesture carried only part of the way is made slowly, 100 ms a
+        // step: a quick swipe that short commits by its speed (ticket 131,
+        // GNOME's rule), and this run is meant to show one that does not.
+        let frames = if completion < 1.0 {
+            synthetic::lift(synthetic::travel(&gesture, 0.0, completion, scale, 8, 100))
+        } else {
+            synthetic::lift(synthetic::perform(&gesture, completion, scale))
+        };
         // A recognizer built for this run only: testing one gesture must not
         // leave a cooldown behind that changes the next test.
         let mut recognizer = Recognizer::with_scale(self.config().active(), scale);

@@ -838,15 +838,40 @@ pub fn summary_words(summary: &GestureSummary) -> String {
             progress,
             needed,
         }) => format!("{gesture} reached {progress:.2} of the {needed:.2} it needed: completed"),
+        Some(TouchOutcome::CompletedBySpeed {
+            gesture,
+            progress,
+            needed,
+            speed,
+        }) => format!(
+            "{gesture} reached {progress:.2} of the {needed:.2} it needed and was released \
+             moving on at {speed:.1} times the commit speed: committed by speed"
+        ),
+        Some(TouchOutcome::FlickedBack {
+            gesture,
+            progress,
+            speed,
+        }) => format!(
+            "{gesture} was at {progress:.2} and was released moving back at {speed:.1} times \
+             the commit speed: flicked back, nothing performed"
+        ),
         Some(TouchOutcome::ReleasedShort {
             gesture,
             progress,
             peak,
             needed,
-        }) => format!(
-            "{gesture} reached {progress:.2} of the {needed:.2} it needed (peak {peak:.2}): \
-             released short, nothing performed"
-        ),
+            speed,
+        }) => match speed {
+            Some(speed) => format!(
+                "{gesture} reached {progress:.2} of the {needed:.2} it needed (peak {peak:.2}) \
+                 and was released at {speed:.1} times the commit speed: released short, \
+                 nothing performed"
+            ),
+            None => format!(
+                "{gesture} reached {progress:.2} of the {needed:.2} it needed (peak {peak:.2}): \
+                 released short, nothing performed"
+            ),
+        },
         Some(TouchOutcome::Reversed {
             gesture,
             progress,

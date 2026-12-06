@@ -577,7 +577,8 @@ fn a_swipe_that_does_nothing_says_how_far_it_went_and_why() {
         ended[0],
         "gesture ended: swipe with 4 fingers on an unknown device, the global profile; \
          moved 89 units left and 0 units down (unaccelerated); workspace-next reached 0.27 \
-         of the 0.60 it needed (peak 0.27): released short, nothing performed"
+         of the 0.60 it needed (peak 0.27) and was released at 0.3 times the commit speed: \
+         released short, nothing performed"
     );
     assert_eq!(
         ended[1],
@@ -591,6 +592,54 @@ fn a_swipe_that_does_nothing_says_how_far_it_went_and_why() {
         ),
         "{}",
         ended[2]
+    );
+}
+
+/// Ticket 131: a quick flick shorter than the slow commit distance is
+/// performed, and the journal says it committed by speed.
+#[test]
+fn a_quick_flick_commits_by_speed_and_the_journal_says_so() {
+    let flick = |phase: u32, dx: f64, at_ms: u64| {
+        SessionEvent::Gesture(ShellGestureEvent::Swipe {
+            phase,
+            fingers: 4,
+            dx,
+            dy: 0.0,
+            at_ms,
+            device: None,
+        })
+    };
+    // 100 units to the left in 40 ms: 2.5 units per ms, half the distance a
+    // slow swipe needs.
+    let mut events = vec![flick(0, 0.0, 0)];
+    for step in 1..=5 {
+        events.push(flick(1, -20.0, step * 8));
+    }
+    events.push(flick(2, 0.0, 48));
+    events.push(SessionEvent::Stop);
+    let run = run(mac_style(), ScriptedSession::new(true, events));
+    let ended: Vec<&String> = run
+        .journal
+        .iter()
+        .filter(|line| line.starts_with("gesture ended"))
+        .collect();
+    assert_eq!(ended.len(), 1, "{:?}", run.journal);
+    assert!(
+        ended[0].ends_with(
+            "moved 100 units left and 0 units down (unaccelerated); workspace-next reached \
+             0.30 of the 0.60 it needed and was released moving on at 4.2 times the commit \
+             speed: committed by speed"
+        ),
+        "{}",
+        ended[0]
+    );
+    assert!(
+        mentions(
+            &run.journal,
+            "performed workspace.next for workspace-next (the global profile): done"
+        ),
+        "{:?}",
+        run.journal
     );
 }
 

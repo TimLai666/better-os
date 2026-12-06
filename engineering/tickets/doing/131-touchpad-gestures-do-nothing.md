@@ -219,7 +219,7 @@ for three minutes while the owner swiped; nothing was written or called):
   |---|---|---|---|---|
   | 4 | 509 ms | −88.7 | 3.4 | nothing performed |
   | 4 | 455 ms | −138.8 | −2.3 | workspace.next |
-  | 4 | 124–215 ms | ±161 to ±1038 (9 swipes) | up to 156 | each performed |
+  | 4 | 124–215 ms | ±161 to ±1038 (8 swipes) | up to 156 | each performed |
   | 4 | 406 ms | −708.4 | 100.2 | workspace.next |
   | 4 | 4341 ms | 108.4 | −44.4 | workspace.previous |
   | 3 | 153–786 ms | ≤ 15 | ≤ 8 | GNOME's (nothing of ours on 3) |
@@ -267,12 +267,61 @@ for three minutes while the owner swiped; nothing was written or called):
   (`a_diagonal_wobble_at_the_start_arms_the_axis_that_moved_most` fails on
   the old rule). A motion mostly towards a gesture that is cooling down arms
   nothing else on the way.
-- **Velocity commit: open.** GNOME commits a quick flick on its velocity
-  (0.6 units per ms, `_getEndProgress`), whatever the distance. This
-  recognizer decides by the value at release, the rule `launcher-platform`'s
-  recognizer shares and must agree with (`recognizer.rs` module docs), so a
-  velocity rule is a change to both and was not added here. A quick flick
-  shorter than 200 units across will be released short until it is.
+- **A quick flick commits on its speed, as GNOME's does.** GNOME 46
+  (`swipeTracker.js`): `EVENT_HISTORY_THRESHOLD_MS = 150` (line 18) and
+  `VELOCITY_THRESHOLD_TOUCHPAD = 0.6` (line 25); each update appends its
+  motion along the swipe's axis (line 664), the history is trimmed to the
+  150 ms before the end (lines 61-66, 720), the end itself appends nothing
+  (lines 196-199), and the speed is the motion after the first kept entry
+  over the time from the first to the last (`calculateVelocity`, lines
+  74-88), signed. At 0.6 or more, `_getEndProgress` (lines 670-700) projects
+  the motion: onwards commits whatever the length
+  (`_findPointForProjection`, lines 619-628), back returns towards the
+  start. Both recognizers now take the same two outcomes at release, after
+  the gesture armed (or, in `launcher-platform`, got under way): moving on
+  at the commit speed commits whatever its progress, moving back at it
+  cancels wherever it got to, slower is the value at release.
+  `touchpad-gestures` measures it from the contacts' centre over the frames
+  in the 150 ms before the lift, with the commit speed GNOME's 0.6 units per
+  ms over `EventScale`'s pad (0.6 / 1852 and 0.6 / 1389 of the pad per ms);
+  a swipe's end, which carries no motion, is no longer sent as a frame, so
+  the speed is measured to the last update as GNOME's is.
+  `launcher-platform` measures progress per ms over the same window, with a
+  default of 0.6 / 333 (the swipe across). One difference from GNOME, on
+  purpose: when nothing is as recent as the window (the fingers stopped
+  longer than 150 ms before lifting), GNOME's `splice(0, -1)` trims nothing
+  and the old motion still counts; here it leaves no speed. Tests:
+  `a_quick_short_flick_commits_by_speed_and_a_slow_one_does_not`,
+  `a_quick_flick_back_cancels_even_past_the_threshold`,
+  `a_quick_short_flick_commits_by_speed`,
+  `the_release_speed_decides_a_quick_flick_either_way` (launcher), and
+  `a_quick_flick_commits_by_speed_and_the_journal_says_so`, whose line ends
+  "was released moving on at 4.2 times the commit speed: committed by
+  speed". A slow partial gesture in Test gestures mode is now made at 100 ms
+  a step, because a quick one that short commits.
+- **Checked against the owner's swipes, as far as the data allows.** The
+  per-event capture of 2026-11-22 did not survive a reboot of the scratch
+  directory; only the totals in the table above did. They were accelerated.
+  libinput 1.25's touchpad acceleration at speed setting 0 (the owner's
+  `org.gnome.desktop.peripherals.touchpad speed` is 0.0) is a factor of
+  `min(0.9, 0.1 v + 0.3)` below 7 mm/s, 0.9 up to 130 mm/s, and a curve to
+  4.8 at 520 mm/s (`filter-touchpad.c`, `touchpad_accel_profile_linear`,
+  lines 189-274), against 0.9 for the
+  unaccelerated figure, so the two agree between 7 and 130 mm/s, and
+  GNOME's 0.6 units per ms (about 57 mm/s) is inside that range: an
+  accelerated speed at or above 0.6 is an unaccelerated one at or above 0.6.
+  Taking each swipe at a constant speed (an assumption; the real release
+  speed over the last 150 ms is not known), the eight quick ones (124-215
+  ms) averaged 1.2 to 3.1 unaccelerated units per ms and about 160 to 500
+  units, and the 406 ms one 1.6 units per ms and about 660: all commit under
+  the new rule, by distance or by speed. Two that worked on 0.2.17 would
+  not: the 455 ms one (about 139 units at 0.31 per ms) and the 4.3 s one
+  (about 150 units at 0.04 per ms) fall short of the 200-unit slow commit
+  GNOME's own swipe needs. That is an estimate from averages and is the
+  first thing the next release's journal should confirm or refute; if it
+  holds, the slow commit is too long for this hand (the slow swipes that
+  worked were 13 to 15 mm), and `EventScale`'s pad is what to shorten. The
+  89-unit one (about 8 mm, 0.17 per ms) stays short either way.
 - **The journal now says why.** "gesture ended" carries how far the gesture
   went, in unaccelerated units, and what the recognizer made of it: the
   gesture it armed, the progress at release, the threshold, the peak, and
@@ -309,7 +358,8 @@ now gives the unaccelerated travel. If a deliberate slow swipe still ends
 "released short", the line gives the travel to set `EventScale`'s
 `swipe_pad_units_x` or `_y` from (the pad is the travel of a comfortable
 slow swipe divided by 0.108); if quick flicks end "released short", that is
-the open velocity commit above; if a swipe ends "nothing armed" or names the
+the speed rule above (the line says the speed it was released at); if a swipe
+ends "nothing armed" or names the
 wrong gesture, the direction rule is what to look at.
 
 2026-12-06, after a reboot, still 0.2.17: the service attached at login both

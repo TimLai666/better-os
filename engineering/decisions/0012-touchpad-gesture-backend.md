@@ -263,5 +263,11 @@ not been observed against a hand.
    10.5 to the millimetre on a touchpad, not pixels, so the single value is
    now `swipe_pad_units_x` ≈ 1852 and `swipe_pad_units_y` ≈ 1389, taken from
    GNOME 46's own swipe so a slow swipe commits at 200 and 150 units as
-   GNOME's does, and a swipe arms the direction that moved most. Not yet
-   measured against a hand; ticket 131 has the sources.)
+   GNOME's does, and a swipe arms the direction that moved most. A swipe
+   released moving on at GNOME's 0.6 units per millisecond (measured over
+   the 150 ms before the release, as `swipeTracker.js` does) commits
+   whatever its length, and one moving back at it cancels; the launcher's
+   recognizer has the same rule, so the "value at release decides" rule of
+   the thresholds above now holds below that speed. Not yet measured
+   against a hand; ticket 131 has the sources and an estimate from the
+   owner's recorded swipes.)

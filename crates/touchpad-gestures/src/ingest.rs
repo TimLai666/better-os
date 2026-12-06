@@ -211,8 +211,10 @@ pub const GNOME_46_SWIPE_HEIGHT_UNITS: f32 = 300.0;
 /// pad was 1000 "pixels") say only that the accelerated figure was the
 /// fault. These values come from GNOME's, and the journal's "gesture ended"
 /// lines (travel in units, progress reached, threshold needed) are what to
-/// tune them from once a hand has used them. GNOME also commits a quick
-/// flick on its velocity; this recognizer does not (ticket 131's notes).
+/// tune them from once a hand has used them. A quick flick commits on its
+/// speed whatever its length, as GNOME's does (`recognizer::velocity`), at
+/// GNOME's 0.6 units per millisecond over this scale's pad
+/// ([`EventRecognizer::with_scales`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EventScale {
     /// Unaccelerated units of horizontal swipe motion that count as the
@@ -325,11 +327,17 @@ impl EventRecognizer {
         )
     }
 
+    /// The commit speeds in `scale` are replaced by GNOME's 0.6 units per
+    /// millisecond over this `events` scale's pad, because how many units a
+    /// pad is worth is this scale's to say (ticket 131).
     pub fn with_scales(
         definitions: Vec<GestureDefinition>,
-        scale: RecognizerScale,
+        mut scale: RecognizerScale,
         events: EventScale,
     ) -> Self {
+        let speed = crate::recognizer::velocity::GNOME_46_COMMIT_UNITS_PER_MS;
+        scale.swipe_commit_speed_x = speed / events.swipe_pad_units_x;
+        scale.swipe_commit_speed_y = speed / events.swipe_pad_units_y;
         Self {
             recognizer: Recognizer::with_scale(definitions.clone(), scale),
             definitions,
@@ -428,10 +436,23 @@ impl EventRecognizer {
                     return Vec::new();
                 }
                 self.accumulate(event);
-                let frame = self.frame(event.at_ms);
-                let mut produced = self.recognizer.observe(&frame);
+                // A swipe's end carries no motion (libinput's swipe end has
+                // none). Sending it as a frame would add only its time, and
+                // stretch the release speed's last interval to the lift,
+                // which GNOME's swipe tracker does not do: it measures to
+                // the last update (`swipeTracker.js`, lines 196-199 append
+                // nothing at the end).
+                let still = event.kind == CompositorGestureKind::Swipe
+                    && event.dx == 0.0
+                    && event.dy == 0.0;
+                let mut produced = if still {
+                    Vec::new()
+                } else {
+                    let frame = self.frame(event.at_ms);
+                    self.recognizer.observe(&frame)
+                };
                 // The fingers left the pad. Whether that commits is the
-                // recognizer's value-at-release rule, not this module's.
+                // recognizer's rule at release, not this module's.
                 produced.extend(self.recognizer.observe(&TouchFrame::lifted(event.at_ms)));
                 self.conclude();
                 produced
@@ -536,8 +557,19 @@ mod tests {
     }
 
     /// A four-finger swipe up, as GNOME Shell would report it: a begin, a few
-    /// updates carrying pixels, and an end.
-    fn swipe_up(from_ms: u64, total_pixels: f32, steps: u32) -> Vec<CompositorGesture> {
+    /// updates carrying unaccelerated units, and an end, 16 ms apart: quick.
+    fn swipe_up(from_ms: u64, total_units: f32, steps: u32) -> Vec<CompositorGesture> {
+        swipe_up_over(from_ms, total_units, steps, 16)
+    }
+
+    /// The same at `step_ms` a step: 100 ms or more is slower than the
+    /// commit speed, so the value at release decides.
+    fn swipe_up_over(
+        from_ms: u64,
+        total_pixels: f32,
+        steps: u32,
+        step_ms: u64,
+    ) -> Vec<CompositorGesture> {
         let step = -total_pixels / steps as f32;
         let mut stream = vec![CompositorGesture::swipe(
             CompositorPhase::Begin,
@@ -557,7 +589,7 @@ mod tests {
                 4,
                 0.0,
                 step,
-                from_ms + index as u64 * 16,
+                from_ms + index as u64 * step_ms,
             ));
         }
         stream
@@ -646,14 +678,93 @@ mod tests {
             vec!["workspace-next"]
         );
         let mut recognizer = preset();
-        assert!(completed(&replay(&mut recognizer, &swipe_up(0, 140.0, 8))).is_empty());
+        assert!(completed(&replay(&mut recognizer, &swipe_up_over(0, 140.0, 8, 100))).is_empty());
         let mut recognizer = preset();
         assert_eq!(
-            completed(&replay(&mut recognizer, &swipe_up(0, 155.0, 8))),
+            completed(&replay(&mut recognizer, &swipe_up_over(0, 155.0, 8, 100))),
             vec!["overview"]
         );
         assert!((whole_swipe_across() * 0.6 - 200.0).abs() < 0.01);
         assert!((whole_swipe_up() * 0.6 - 150.0).abs() < 0.01);
+    }
+
+    /// A swipe to the left: `updates` of `(milliseconds after the start,
+    /// units moved left since the last one)`, ended `end_ms` after the start.
+    fn swipe_left(updates: &[(u64, f32)], end_ms: u64) -> Vec<CompositorGesture> {
+        let mut stream = vec![CompositorGesture::swipe(
+            CompositorPhase::Begin,
+            4,
+            0.0,
+            0.0,
+            0,
+        )];
+        for (at, units) in updates {
+            stream.push(CompositorGesture::swipe(
+                CompositorPhase::Update,
+                4,
+                -units,
+                0.0,
+                *at,
+            ));
+        }
+        stream.push(CompositorGesture::swipe(
+            CompositorPhase::End,
+            4,
+            0.0,
+            0.0,
+            end_ms,
+        ));
+        stream
+    }
+
+    /// Ticket 131, GNOME 46's velocity rule: an armed swipe released moving
+    /// on at 0.6 units per millisecond or more commits whatever its length.
+    /// The owner's quick swipes worked on 0.2.17 and must keep working with
+    /// the longer commit distance.
+    #[test]
+    fn a_quick_short_flick_commits_by_speed_and_a_slow_one_does_not() {
+        // 100 units in 40 ms: 2.5 units per ms, half the slow commit.
+        let quick: Vec<(u64, f32)> = (1..=5).map(|step| (step * 8, 20.0)).collect();
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &swipe_left(&quick, 48))),
+            vec!["workspace-next"]
+        );
+        assert!(matches!(
+            recognizer.take_ended().and_then(|ended| ended.outcome),
+            Some(TouchOutcome::CompletedBySpeed { speed, .. }) if speed > 4.0
+        ));
+
+        // The same 100 units over 1.6 s: 0.06 units per ms.
+        let slow: Vec<(u64, f32)> = (1..=40).map(|step| (step * 40, 2.5)).collect();
+        let mut recognizer = preset();
+        assert!(completed(&replay(&mut recognizer, &swipe_left(&slow, 1_610))).is_empty());
+        assert!(matches!(
+            recognizer.take_ended().and_then(|ended| ended.outcome),
+            Some(TouchOutcome::ReleasedShort { speed: Some(speed), .. }) if speed < 1.0
+        ));
+
+        // Quick, but the fingers stopped for longer than the window before
+        // lifting: GNOME measures nothing then, and neither does this.
+        let mut recognizer = preset();
+        assert!(completed(&replay(&mut recognizer, &swipe_left(&quick, 300))).is_empty());
+    }
+
+    /// GNOME's other half of the rule: released moving back at the commit
+    /// speed, a swipe that was past its threshold does not commit.
+    #[test]
+    fn a_quick_flick_back_cancels_even_past_the_threshold() {
+        // 300 units slowly (0.9 of a whole swipe), then 90 back in 32 ms:
+        // released at 0.63, past the 0.6 that would commit it standing still.
+        let mut updates: Vec<(u64, f32)> = (1..=15).map(|step| (step * 200, 20.0)).collect();
+        updates.extend((1..=4).map(|step| (3_000 + step * 8, -22.5)));
+        let mut recognizer = preset();
+        let events = replay(&mut recognizer, &swipe_left(&updates, 3_040));
+        assert!(completed(&events).is_empty(), "{events:?}");
+        assert!(matches!(
+            recognizer.take_ended().and_then(|ended| ended.outcome),
+            Some(TouchOutcome::FlickedBack { progress, .. }) if progress > 0.6
+        ));
     }
 
     /// Ticket 131: a swipe to the left whose first few units wobble up and to
@@ -756,7 +867,10 @@ mod tests {
         let mut recognizer = preset();
         // Half a gesture: past the arming point, nowhere near the 0.6
         // activation threshold.
-        let events = replay(&mut recognizer, &swipe_up(0, whole_swipe_up() * 0.4, 8));
+        let events = replay(
+            &mut recognizer,
+            &swipe_up_over(0, whole_swipe_up() * 0.4, 8, 100),
+        );
         assert!(completed(&events).is_empty(), "{events:?}");
         assert_eq!(kinds(&events).last(), Some(&GestureEventKind::Cancel));
     }
