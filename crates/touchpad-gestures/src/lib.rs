@@ -52,6 +52,7 @@ pub use definition::{
 };
 pub use ingest::{
     CompositorGesture, CompositorGestureKind, CompositorPhase, EventRecognizer, EventScale,
+    GestureSummary,
 };
 pub use merge::merge as merge_profiles;
 pub use plan::{
@@ -64,7 +65,7 @@ pub use profiles::{
 };
 pub use recognizer::{
     ContactPoint, ContactRole, FrameHealth, GestureEvent, GestureEventKind, Recognizer,
-    RecognizerScale, TouchFrame, synthetic,
+    RecognizerScale, TouchFrame, TouchOutcome, synthetic,
 };
 pub use shortcut::{KnownShortcuts, ShortcutCheck};
 pub use store::{GestureStore, GestureStoreError};

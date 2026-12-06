@@ -76,8 +76,8 @@ use touchpad_core::TouchpadStore;
 use touchpad_gestures::{
     AdapterFailures, CompositorGesture, CompositorGestureKind, CompositorPhase, EventRecognizer,
     GNOME_46_GESTURES, GestureConfig, GestureEvent, GestureEventKind, GestureProfiles,
-    GestureStore, RunState, SuppressionEvent, SuppressionState, VerificationRecord,
-    detect_conflicts, plan::bind_all,
+    GestureStore, GestureSummary, RunState, SuppressionEvent, SuppressionState, TouchOutcome,
+    VerificationRecord, detect_conflicts, plan::bind_all,
 };
 use touchpad_session::{
     GnomeShellAdapter, InputDeviceNode, InvocationOutcome, ServiceBus, SessionAdapter,
@@ -605,8 +605,8 @@ impl GesturePipeline {
             CompositorPhase::Cancel => Some("was cancelled"),
             CompositorPhase::Update => None,
         };
-        if let (Some(what), Some(key)) = (ended, profile.as_ref()) {
-            self.note(format!(
+        let headline = match (ended, profile.as_ref()) {
+            (Some(what), Some(key)) => Some(format!(
                 "gesture {what}: {} with {} fingers on {}, {}",
                 match compositor.kind {
                     CompositorGestureKind::Swipe => "swipe",
@@ -615,10 +615,17 @@ impl GesturePipeline {
                 compositor.fingers,
                 device.map_or_else(|| "an unknown device".to_string(), InputDeviceNode::wire),
                 profile_words(key),
-            ));
+            )),
+            _ => None,
+        };
+        if compositor.phase == CompositorPhase::Begin
+            && let Some(line) = headline.clone()
+        {
+            self.note(line);
         }
-        if let Some(profile) = profile
-            && let Some(recognizer) = self.recognizers.get_mut(&profile)
+        let mut summary = None;
+        if let Some(profile) = profile.as_ref()
+            && let Some(recognizer) = self.recognizers.get_mut(profile)
         {
             recognized.extend(
                 recognizer
@@ -626,6 +633,17 @@ impl GesturePipeline {
                     .into_iter()
                     .map(|event| (profile.clone(), event)),
             );
+            summary = recognizer.take_ended();
+        }
+        if compositor.phase != CompositorPhase::Begin
+            && let Some(line) = headline
+        {
+            // How far it went and what was made of it, so a swipe that did
+            // nothing on a real pad says why (ticket 131).
+            match summary {
+                Some(summary) => self.note(format!("{line}; {}", summary_words(&summary))),
+                None => self.note(line),
+            }
         }
 
         let mut performed = Vec::new();
@@ -655,11 +673,15 @@ impl GesturePipeline {
         };
         // A cancel carries nothing but its time, whichever stream it is on.
         let cancel = CompositorGesture::swipe(CompositorPhase::Cancel, 0, 0.0, 0.0, at_ms);
-        recognizer
+        let events = recognizer
             .observe(&cancel)
             .into_iter()
             .map(|event| (profile.clone(), event))
-            .collect()
+            .collect();
+        // Ended by another pad's gesture, not by its own end: its summary is
+        // not the next gesture's.
+        recognizer.take_ended();
+        events
     }
 
     /// Invokes the action a recognized event belongs to.
@@ -784,6 +806,77 @@ fn profile_words(profile: &ProfileKey) -> String {
         None => "the global profile".to_string(),
         Some(identity) => format!("the profile for {identity}"),
     }
+}
+
+/// How far a gesture went and what the recognizer made of it, as the "gesture
+/// ended" line carries it (ticket 131). Distances are the compositor's own
+/// figures; nothing else about the person is in it.
+pub fn summary_words(summary: &GestureSummary) -> String {
+    let moved = match summary.kind {
+        CompositorGestureKind::Swipe => {
+            let horizontal = if summary.dx < 0.0 { "left" } else { "right" };
+            let vertical = if summary.dy < 0.0 { "up" } else { "down" };
+            format!(
+                "moved {:.0} px {horizontal} and {:.0} px {vertical}",
+                summary.dx.abs(),
+                summary.dy.abs()
+            )
+        }
+        CompositorGestureKind::Pinch => format!(
+            "pinched to scale {:.2} and turned {:.2} rad",
+            summary.scale, summary.angle
+        ),
+    };
+    let decided = match &summary.outcome {
+        None => "the recognizer saw no touch".to_string(),
+        Some(TouchOutcome::Completed {
+            gesture,
+            progress,
+            needed,
+        }) => format!("{gesture} reached {progress:.2} of the {needed:.2} it needed: completed"),
+        Some(TouchOutcome::ReleasedShort {
+            gesture,
+            progress,
+            peak,
+            needed,
+        }) => format!(
+            "{gesture} reached {progress:.2} of the {needed:.2} it needed (peak {peak:.2}): \
+             released short, nothing performed"
+        ),
+        Some(TouchOutcome::Reversed {
+            gesture,
+            progress,
+            peak,
+            cancellation,
+        }) => format!(
+            "{gesture} went back to {progress:.2} from {peak:.2}, below its {cancellation:.2}: \
+             reversed, nothing performed"
+        ),
+        Some(TouchOutcome::NeverArmed { closest, arm }) => match closest {
+            Some((gesture, progress)) => format!(
+                "nothing armed: {gesture} came nearest at {progress:.2} of the {arm:.2} \
+                 arming needs"
+            ),
+            None => "nothing armed: no frame moved".to_string(),
+        },
+        Some(TouchOutcome::NoGestureForContacts { contacts }) => {
+            format!("no gesture is on for {contacts} fingers")
+        }
+        Some(TouchOutcome::InCooldown { contacts }) => {
+            format!("every gesture for {contacts} fingers had just fired: in its cooldown")
+        }
+        Some(TouchOutcome::ContactsChanged { from, to, gesture }) => match gesture {
+            Some(gesture) => {
+                format!("the fingers changed from {from} to {to}: {gesture} cancelled")
+            }
+            None => format!("the fingers changed from {from} to {to}: nothing armed"),
+        },
+        Some(TouchOutcome::CancelledBySource { gesture }) => match gesture {
+            Some(gesture) => format!("the compositor cancelled it: {gesture} cancelled"),
+            None => "the compositor cancelled it before anything armed".to_string(),
+        },
+    };
+    format!("{moved}; {decided}")
 }
 
 /// An invocation's outcome as a journal line names it.

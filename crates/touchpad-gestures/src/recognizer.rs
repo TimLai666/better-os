@@ -243,6 +243,56 @@ impl FrameHealth {
     }
 }
 
+/// How the touch that ended last ended, and why nothing fired when nothing
+/// did (ticket 131).
+///
+/// The journal line for a gesture that ended reads this, so a swipe that did
+/// nothing on a real pad says whether it never got going, chose another
+/// direction, was released short of the threshold, or was reversed. Nothing
+/// here is about the person beyond how far the fingers moved.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TouchOutcome {
+    /// The gesture committed at release.
+    Completed {
+        gesture: GestureId,
+        progress: f32,
+        needed: f32,
+    },
+    /// A gesture armed and the fingers lifted short of its threshold.
+    ReleasedShort {
+        gesture: GestureId,
+        progress: f32,
+        peak: f32,
+        needed: f32,
+    },
+    /// A gesture armed, got past its cancellation point, and was brought
+    /// back below it before the fingers lifted.
+    Reversed {
+        gesture: GestureId,
+        progress: f32,
+        peak: f32,
+        cancellation: f32,
+    },
+    /// Nothing got as far as arming. `closest` is the candidate that came
+    /// nearest, with its progress.
+    NeverArmed {
+        closest: Option<(GestureId, f32)>,
+        arm: f32,
+    },
+    /// No gesture is switched on for this many contacts.
+    NoGestureForContacts { contacts: usize },
+    /// Every gesture for this many contacts had just fired.
+    InCooldown { contacts: usize },
+    /// The number of contacts changed during the touch.
+    ContactsChanged {
+        from: usize,
+        to: usize,
+        gesture: Option<GestureId>,
+    },
+    /// The frame source said the gesture was cancelled.
+    CancelledBySource { gesture: Option<GestureId> },
+}
+
 /// Where a gesture started.
 #[derive(Clone, Debug)]
 struct Origin {
@@ -291,6 +341,14 @@ pub struct Recognizer {
     suppressed: bool,
     cooldown_until: BTreeMap<GestureId, u64>,
     health: FrameHealth,
+    /// The candidate nearest to arming in the touch under way, while nothing
+    /// has armed: what the journal names when nothing did.
+    closest: Option<(usize, f32)>,
+    /// How the current touch ended, once that is decided. Cleared when the
+    /// next touch begins.
+    outcome: Option<TouchOutcome>,
+    /// How the last finished touch ended.
+    last_outcome: Option<TouchOutcome>,
 }
 
 impl Recognizer {
@@ -308,7 +366,31 @@ impl Recognizer {
             suppressed: false,
             cooldown_until: BTreeMap::new(),
             health: FrameHealth::default(),
+            closest: None,
+            outcome: None,
+            last_outcome: None,
         }
+    }
+
+    /// How the touch that finished last ended (ticket 131). `None` before the
+    /// first one finishes.
+    pub fn last_outcome(&self) -> Option<&TouchOutcome> {
+        self.last_outcome.as_ref()
+    }
+
+    /// Records how the current touch ended, unless that was already decided:
+    /// the first reason is the real one.
+    fn decide(&mut self, outcome: TouchOutcome) {
+        if self.outcome.is_none() {
+            self.outcome = Some(outcome);
+        }
+    }
+
+    /// The touch is over: what was decided becomes the last outcome, and a
+    /// touch nothing was decided about leaves none rather than the one before.
+    fn finish_touch(&mut self) {
+        self.last_outcome = self.outcome.take();
+        self.closest = None;
     }
 
     pub fn definitions(&self) -> &[GestureDefinition] {
@@ -376,6 +458,15 @@ impl Recognizer {
             Some(origin) if origin.contacts != frame.contacts.len() => {
                 // A different number of fingers is a different gesture, never a
                 // weaker version of this one.
+                let changed = TouchOutcome::ContactsChanged {
+                    from: origin.contacts,
+                    to: frame.contacts.len(),
+                    gesture: self
+                        .active
+                        .as_ref()
+                        .map(|active| self.definitions[active.index].id.clone()),
+                };
+                self.decide(changed);
                 let events = self.cancel_active(frame.at_ms);
                 self.suppressed = true;
                 self.origin = None;
@@ -391,16 +482,21 @@ impl Recognizer {
         let count = frame.contacts.len() as u8;
         let has_thumb = frame.has_thumb();
 
-        let matching: Vec<usize> = self
+        // A new touch: whatever the last one decided is already recorded.
+        self.outcome = None;
+        self.closest = None;
+
+        let for_count: Vec<usize> = self
             .definitions
             .iter()
             .enumerate()
-            .filter(|(_, gesture)| {
-                gesture.enabled
-                    && gesture.contacts.get() == count
-                    && !self.in_cooldown(&gesture.id, frame.at_ms)
-            })
+            .filter(|(_, gesture)| gesture.enabled && gesture.contacts.get() == count)
             .map(|(index, _)| index)
+            .collect();
+        let matching: Vec<usize> = for_count
+            .iter()
+            .copied()
+            .filter(|index| !self.in_cooldown(&self.definitions[*index].id, frame.at_ms))
             .collect();
 
         // A labelled thumb decides which family of same-count gestures is even
@@ -423,6 +519,18 @@ impl Recognizer {
             without_thumb
         };
         self.suppressed = self.candidates.is_empty();
+        if self.suppressed {
+            let contacts = frame.contacts.len();
+            self.decide(if for_count.is_empty() {
+                TouchOutcome::NoGestureForContacts { contacts }
+            } else if matching.is_empty() {
+                TouchOutcome::InCooldown { contacts }
+            } else {
+                // Gestures exist for the count, but only in the other thumb
+                // family: none of them can be made with these contacts.
+                TouchOutcome::NoGestureForContacts { contacts }
+            });
+        }
         self.origin = Some(origin);
     }
 
@@ -433,34 +541,41 @@ impl Recognizer {
         let Some(active) = self.active.clone() else {
             // Nothing has armed yet. The first candidate to get far enough
             // wins, in definition order, so the outcome does not depend on
-            // floating-point ties.
+            // floating-point ties. The one that came nearest is kept for the
+            // journal, which names it when nothing arms (ticket 131).
+            let mut armed: Option<(usize, f32)> = None;
             for index in self.candidates.clone() {
                 let progress = self.progress_of(index, &origin, frame);
-                if progress >= self.scale.arm_progress {
-                    let gesture = &self.definitions[index];
-                    let crossed = progress >= gesture.activation_threshold.get();
+                if self.closest.is_none_or(|(_, best)| progress > best) {
+                    self.closest = Some((index, progress));
+                }
+                if armed.is_none() && progress >= self.scale.arm_progress {
+                    armed = Some((index, progress));
+                }
+            }
+            if let Some((index, progress)) = armed {
+                let gesture = &self.definitions[index];
+                let crossed = progress >= gesture.activation_threshold.get();
+                events.push(GestureEvent {
+                    gesture: gesture.id.clone(),
+                    kind: GestureEventKind::Begin,
+                    progress,
+                    at_ms: frame.at_ms,
+                });
+                if crossed {
                     events.push(GestureEvent {
                         gesture: gesture.id.clone(),
-                        kind: GestureEventKind::Begin,
+                        kind: GestureEventKind::ThresholdCrossed,
                         progress,
                         at_ms: frame.at_ms,
                     });
-                    if crossed {
-                        events.push(GestureEvent {
-                            gesture: gesture.id.clone(),
-                            kind: GestureEventKind::ThresholdCrossed,
-                            progress,
-                            at_ms: frame.at_ms,
-                        });
-                    }
-                    self.active = Some(Active {
-                        index,
-                        crossed,
-                        peak: progress,
-                        last: progress,
-                    });
-                    break;
                 }
+                self.active = Some(Active {
+                    index,
+                    crossed,
+                    peak: progress,
+                    last: progress,
+                });
             }
             return events;
         };
@@ -474,6 +589,12 @@ impl Recognizer {
         // Reversing counts only once the gesture had actually got somewhere;
         // otherwise every gesture would cancel on the frame after it armed.
         if active.peak > cancellation && progress <= cancellation {
+            self.decide(TouchOutcome::Reversed {
+                gesture: id.clone(),
+                progress,
+                peak: active.peak,
+                cancellation,
+            });
             self.active = None;
             self.suppressed = true;
             events.push(GestureEvent {
@@ -522,6 +643,11 @@ impl Recognizer {
                 // came back does not commit.
                 if active.last >= activation {
                     self.cooldown_until.insert(id.clone(), at_ms + cooldown);
+                    self.decide(TouchOutcome::Completed {
+                        gesture: id.clone(),
+                        progress: active.last,
+                        needed: activation,
+                    });
                     events.push(GestureEvent {
                         gesture: id,
                         kind: GestureEventKind::Complete,
@@ -529,6 +655,12 @@ impl Recognizer {
                         at_ms,
                     });
                 } else {
+                    self.decide(TouchOutcome::ReleasedShort {
+                        gesture: id.clone(),
+                        progress: active.last,
+                        peak: active.peak,
+                        needed: activation,
+                    });
                     events.push(GestureEvent {
                         gesture: id,
                         kind: GestureEventKind::Cancel,
@@ -541,11 +673,21 @@ impl Recognizer {
                 if !self.suppressed {
                     events.extend(self.tap_on_release(at_ms));
                 }
+                if self.origin.is_some() {
+                    let closest = self
+                        .closest
+                        .map(|(index, progress)| (self.definitions[index].id.clone(), progress));
+                    self.decide(TouchOutcome::NeverArmed {
+                        closest,
+                        arm: self.scale.arm_progress,
+                    });
+                }
             }
         }
         self.origin = None;
         self.candidates.clear();
         self.suppressed = false;
+        self.finish_touch();
         events
     }
 
@@ -565,7 +707,13 @@ impl Recognizer {
             }
             let id = gesture.id.clone();
             let cooldown = gesture.cooldown.as_millis();
+            let needed = gesture.activation_threshold.get();
             self.cooldown_until.insert(id.clone(), at_ms + cooldown);
+            self.decide(TouchOutcome::Completed {
+                gesture: id.clone(),
+                progress: 1.0,
+                needed,
+            });
             // Begin and Complete arrive together: a tap is one instant, and a
             // consumer that only ever saw `Complete` would have no begin to
             // pair it with.
@@ -597,10 +745,18 @@ impl Recognizer {
     /// Nothing is recognized again until the next gesture begins, which is the
     /// same suppression a mid-gesture contact-count change produces.
     pub fn cancel(&mut self, at_ms: u64) -> Vec<GestureEvent> {
+        if self.origin.is_some() {
+            let gesture = self
+                .active
+                .as_ref()
+                .map(|active| self.definitions[active.index].id.clone());
+            self.decide(TouchOutcome::CancelledBySource { gesture });
+        }
         let events = self.cancel_active(at_ms);
         self.origin = None;
         self.candidates.clear();
         self.suppressed = false;
+        self.finish_touch();
         events
     }
 
@@ -1272,6 +1428,122 @@ mod tests {
         let report = events.last().unwrap().progress_report();
         assert!(report.is_final());
         assert_eq!(report.fraction, 1.0);
+    }
+
+    /// Ticket 131: how each touch ended is kept for the journal, so a gesture
+    /// that did nothing on a real pad says why.
+    #[test]
+    fn every_way_a_touch_can_end_is_recorded_with_its_numbers() {
+        let scale = RecognizerScale::default();
+        let overview = gesture("overview");
+        let id = |name: &str| GestureId::new(name).unwrap();
+
+        let mut recognizer = preset_recognizer();
+        assert_eq!(recognizer.last_outcome(), None);
+        recognizer.replay(&synthetic::complete(&overview, scale));
+        assert!(matches!(
+            recognizer.last_outcome(),
+            Some(TouchOutcome::Completed { gesture, needed, .. })
+                if *gesture == id("overview") && (*needed - 0.6).abs() < 1e-6
+        ));
+
+        let mut recognizer = preset_recognizer();
+        recognizer.replay(&synthetic::lift(synthetic::perform(&overview, 0.4, scale)));
+        match recognizer.last_outcome() {
+            Some(TouchOutcome::ReleasedShort {
+                gesture,
+                progress,
+                peak,
+                needed,
+            }) => {
+                assert_eq!(*gesture, id("overview"));
+                assert!((*progress - 0.4).abs() < 1e-3, "{progress}");
+                assert!((*peak - 0.4).abs() < 1e-3, "{peak}");
+                assert!((*needed - 0.6).abs() < 1e-6);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let mut recognizer = preset_recognizer();
+        recognizer.replay(&synthetic::lift(synthetic::perform_and_reverse(
+            &overview, 0.9, 0.05, scale,
+        )));
+        assert!(matches!(
+            recognizer.last_outcome(),
+            Some(TouchOutcome::Reversed { gesture, peak, .. })
+                if *gesture == id("overview") && *peak > 0.8
+        ));
+
+        let mut recognizer = preset_recognizer();
+        recognizer.replay(&synthetic::lift(synthetic::perform(&overview, 0.05, scale)));
+        match recognizer.last_outcome() {
+            Some(TouchOutcome::NeverArmed {
+                closest: Some((gesture, progress)),
+                arm,
+            }) => {
+                assert_eq!(*gesture, id("overview"));
+                assert!((*progress - 0.05).abs() < 1e-3, "{progress}");
+                assert!((*arm - 0.10).abs() < 1e-6);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Three contacts: the preset has nothing for them.
+        let mut three = overview.clone();
+        three.contacts = crate::definition::ContactCount::new(3).unwrap();
+        let mut recognizer = preset_recognizer();
+        recognizer.replay(&synthetic::complete(&three, scale));
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::NoGestureForContacts { contacts: 3 })
+        );
+
+        // A finger leaves mid-gesture.
+        let mut recognizer = preset_recognizer();
+        let mut frames = synthetic::perform(&overview, 0.5, scale);
+        let mut fewer = frames.last().unwrap().clone();
+        fewer.at_ms += 16;
+        fewer.contacts.pop();
+        frames.push(fewer);
+        recognizer.replay(&synthetic::lift(frames));
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::ContactsChanged {
+                from: 4,
+                to: 3,
+                gesture: Some(id("overview")),
+            })
+        );
+
+        // The source cancels.
+        let mut recognizer = preset_recognizer();
+        recognizer.replay(&synthetic::perform(&overview, 0.5, scale));
+        recognizer.cancel(500);
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::CancelledBySource {
+                gesture: Some(id("overview"))
+            })
+        );
+    }
+
+    #[test]
+    fn a_touch_inside_every_cooldown_says_so() {
+        let scale = RecognizerScale::default();
+        let mut only_overview = gesture("overview");
+        only_overview.cooldown = crate::definition::Cooldown::from_millis(2_000).unwrap();
+        let mut recognizer = Recognizer::new(vec![only_overview.clone()]);
+        let first = synthetic::complete(&only_overview, scale);
+        let ended_at = first.last().unwrap().at_ms;
+        recognizer.replay(&first);
+        recognizer.replay(&synthetic::after(
+            synthetic::complete(&only_overview, scale),
+            ended_at + 10,
+        ));
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::InCooldown { contacts: 4 })
+        );
     }
 
     #[test]

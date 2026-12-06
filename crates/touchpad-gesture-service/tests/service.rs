@@ -532,6 +532,66 @@ fn a_suppression_left_by_an_older_service_is_lifted_when_the_adapter_attaches() 
     assert!(mentions(&run.journal, "from before this service started"));
 }
 
+/// A four-finger swipe to the left, as the owner's slow one arrived on
+/// 2026-11-22: 117 small updates over half a second, 88.7 px in all.
+fn owners_slow_swipe_left(from_ms: u64) -> Vec<SessionEvent> {
+    let swipe_x = |phase: u32, fingers: u32, dx: f64, dy: f64, at_ms: u64| {
+        SessionEvent::Gesture(ShellGestureEvent::Swipe {
+            phase,
+            fingers,
+            dx,
+            dy,
+            at_ms,
+            device: None,
+        })
+    };
+    let mut events = vec![swipe_x(0, 4, 0.0, 0.0, from_ms)];
+    for step in 1..=116 {
+        events.push(swipe_x(1, 4, -88.7 / 116.0, 0.0, from_ms + step * 4));
+    }
+    events.push(swipe_x(2, 4, 0.0, 0.0, from_ms + 509));
+    events
+}
+
+/// Ticket 131: a swipe that does nothing says why. The "gesture ended" line
+/// carries how far it went, which gesture it was nearest, the progress it
+/// reached and the threshold it needed, and nothing else about the person.
+#[test]
+fn a_swipe_that_does_nothing_says_how_far_it_went_and_why() {
+    let mut events = owners_slow_swipe_left(0);
+    // Three fingers: GNOME's, and nothing of ours is on for three.
+    events.push(swipe(0, 3, 0.0, 2_000));
+    events.push(swipe(1, 3, -5.0, 2_016));
+    events.push(swipe(2, 3, 0.0, 2_032));
+    events.extend(four_finger_swipe_up(4_000));
+    events.push(SessionEvent::Stop);
+    let run = run(mac_style(), ScriptedSession::new(true, events));
+    let ended: Vec<&String> = run
+        .journal
+        .iter()
+        .filter(|line| line.starts_with("gesture ended"))
+        .collect();
+    assert_eq!(ended.len(), 3, "{:?}", run.journal);
+    assert_eq!(
+        ended[0],
+        "gesture ended: swipe with 4 fingers on an unknown device, the global profile; \
+         moved 89 px left and 0 px down; workspace-next reached 0.49 of the 0.60 it needed \
+         (peak 0.49): released short, nothing performed"
+    );
+    assert_eq!(
+        ended[1],
+        "gesture ended: swipe with 3 fingers on an unknown device, the global profile; \
+         moved 0 px right and 5 px up; no gesture is on for 3 fingers"
+    );
+    assert!(
+        ended[2].ends_with(
+            "moved 0 px right and 320 px up; overview reached 1.00 of the 0.60 it needed: completed"
+        ),
+        "{}",
+        ended[2]
+    );
+}
+
 #[test]
 fn every_gesture_and_action_is_one_journal_line() {
     let mut events = four_finger_swipe_up(0);

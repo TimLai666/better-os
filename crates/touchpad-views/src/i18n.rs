@@ -873,6 +873,41 @@ pub fn reason_sentence(reason: &str, locale: Locale) -> Option<&'static str> {
 /// detail (`gestures.import.no_such_file: /tmp/x.json`); the key decides the
 /// sentence and the whole string is kept for the details. An unknown key
 /// gets the generic sentence, never the key itself (audit T2).
+/// Every reason an adapter gives for an action it cannot perform, in the
+/// person's words (ticket 131: the Touchpad page showed the adapter's own
+/// English detail). The adapter's detail is technical and stays out of the
+/// window. The keys are the ones `touchpad-session`'s adapters and
+/// `better-actions`' default can give; `tests/unsupported_sentences.rs`
+/// fails when one is missing.
+pub fn unsupported_sentence(reason: &str, locale: Locale) -> Option<&'static str> {
+    let zh = locale.resolved() == Locale::ZhTw;
+    let pick = |en: &'static str, zh_tw: &'static str| Some(if zh { zh_tw } else { en });
+    match reason {
+        // No adapter in this build names the action at all: the two-finger
+        // application gestures of the Mac-style preset.
+        "actions.adapter_declares_no_support" => pick(
+            "Nothing on this desktop can do this yet.",
+            "這個桌面目前還沒有辦法做到這個動作。",
+        ),
+        "gnome.no_per_application_window_picker" => pick(
+            "GNOME 46 can't show only the current app's windows; its window overview \
+             always shows every window.",
+            "GNOME 46 沒辦法只列出目前這個 App 的視窗，它的視窗概覽一律列出所有視窗。",
+        ),
+        _ => None,
+    }
+}
+
+/// The same, for a reason the table does not know: a generic sentence in the
+/// window's language, never the adapter's English detail or the key.
+pub fn unsupported_words(reason: &str, locale: Locale) -> &'static str {
+    unsupported_sentence(reason, locale).unwrap_or(if locale.resolved() == Locale::ZhTw {
+        "這個桌面目前還沒有辦法做到這個動作。"
+    } else {
+        "Nothing on this desktop can do this yet."
+    })
+}
+
 /// What follows a problem's key (`gestures.import.no_such_file:/x.json` gives
 /// `/x.json`): the file or the system's own words, for an error's details.
 /// A problem that is no key is all detail; a bare key has none. The key

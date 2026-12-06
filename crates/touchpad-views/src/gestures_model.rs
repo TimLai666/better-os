@@ -738,7 +738,12 @@ impl GestureScreen {
         let support = self.adapter.support(&gesture.action);
         let (supported, support_detail) = match &support {
             ActionSupport::Supported { .. } => (true, None),
-            ActionSupport::Unsupported { detail, .. } => (false, Some(detail.clone())),
+            // The person's sentence for the adapter's reason, never the
+            // adapter's own English detail (ticket 131).
+            ActionSupport::Unsupported { reason, .. } => (
+                false,
+                Some(crate::i18n::unsupported_words(reason, c.locale()).to_string()),
+            ),
         };
         GestureRow {
             id: gesture.id.clone(),
@@ -935,7 +940,12 @@ impl GestureScreen {
                     format!(
                         "{} · {}",
                         gesture_label(gesture, c),
-                        support.detail().unwrap_or(c.unsupported_badge)
+                        match support {
+                            ActionSupport::Unsupported { reason, .. } => {
+                                crate::i18n::unsupported_words(reason, c.locale())
+                            }
+                            ActionSupport::Supported { .. } => c.unsupported_badge,
+                        }
                     )
                 })
                 .collect(),
@@ -1262,9 +1272,11 @@ pub fn outcome_label(outcome: &BindingOutcome, c: &'static Copy) -> String {
         BindingOutcome::Unverified { detail, .. } | BindingOutcome::Failed { detail, .. } => {
             format!("{} · {detail}", c.verification_failed)
         }
-        BindingOutcome::Unsupported { detail, .. } => {
-            format!("{} · {detail}", c.verification_unsupported)
-        }
+        BindingOutcome::Unsupported { reason, .. } => format!(
+            "{} · {}",
+            c.verification_unsupported,
+            crate::i18n::unsupported_words(reason, c.locale())
+        ),
         BindingOutcome::Skipped { reason } => format!(
             "{} · {}",
             c.verification_not_run,

@@ -32,7 +32,7 @@
 
 use crate::definition::{GestureDefinition, GestureShape};
 use crate::recognizer::{
-    ContactPoint, GestureEvent, Recognizer, RecognizerScale, TouchFrame, synthetic,
+    ContactPoint, GestureEvent, Recognizer, RecognizerScale, TouchFrame, TouchOutcome, synthetic,
 };
 
 /// Which of the compositor's two gesture streams an event came from.
@@ -110,7 +110,8 @@ pub struct CompositorGesture {
     pub kind: CompositorGestureKind,
     pub phase: CompositorPhase,
     pub fingers: u8,
-    /// Motion since the previous event, in pixels. Swipe only.
+    /// Motion since the previous event, in the compositor's unaccelerated
+    /// pixels (the extension after 0.2.17, ticket 131). Swipe only.
     pub dx: f32,
     pub dy: f32,
     /// The pinch scale measured from the start of the gesture; `1.0` at the
@@ -177,8 +178,19 @@ impl CompositorGesture {
 /// One number, for the same reason [`RecognizerScale`] is one struct: it is a
 /// recorded starting value and not a measurement. A compositor reports swipe
 /// motion in pixels and never says how big the pad is, so something has to
-/// decide how many pixels a whole pad is worth. Nothing has been measured
-/// against a hand, and changing this is one edit and one test.
+/// decide how many pixels a whole pad is worth. Changing this is one edit and
+/// one test.
+///
+/// What a hand did with it (ticket 131, the owner's pad, 2026-11-22, read off
+/// the bus): fifteen swipes, then reported *accelerated*. Eleven quick
+/// four-finger swipes travelled 139 to 1038 px and all performed; a slow one
+/// travelled 89 px (0.49 of a whole swipe, 0.6 needed) and did nothing; a
+/// 4.3 s one travelled 108 px and performed at 0.60. The acceleration, not
+/// this number, was the fault: the extension now reports unaccelerated motion,
+/// as GNOME 46's own swipe tracker reads it (`swipeTracker.js`: 400 such
+/// pixels are a whole horizontal swipe, and a slow one commits past half), so
+/// 1000 stays until the journal's
+/// "gesture ended" lines show unaccelerated travel from a hand.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EventScale {
     /// Pixels of compositor swipe motion that count as the full width of the
@@ -242,6 +254,26 @@ struct Live {
     angle: f32,
 }
 
+/// What one compositor gesture amounted to, once it ended (ticket 131): how
+/// far it went in the compositor's own units, and what the recognizer made of
+/// it. The journal's "gesture ended" line is written from this, and nothing
+/// else about the person is in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GestureSummary {
+    pub kind: CompositorGestureKind,
+    pub fingers: u8,
+    /// Total swipe motion in the compositor's pixels: right and down are
+    /// positive. Zero for a pinch.
+    pub dx: f32,
+    pub dy: f32,
+    /// The pinch scale at the end, `1.0` for a swipe.
+    pub scale: f32,
+    /// The pinch's total turn in radians, `0.0` for a swipe.
+    pub angle: f32,
+    /// What the recognizer decided, when it saw the touch at all.
+    pub outcome: Option<TouchOutcome>,
+}
+
 /// A [`Recognizer`] driven by compositor events instead of contact frames.
 ///
 /// It owns the recognizer rather than wrapping a borrowed one so that there is
@@ -252,6 +284,7 @@ pub struct EventRecognizer {
     definitions: Vec<GestureDefinition>,
     events: EventScale,
     live: Option<Live>,
+    last: Option<GestureSummary>,
 }
 
 impl EventRecognizer {
@@ -273,11 +306,36 @@ impl EventRecognizer {
             definitions,
             events,
             live: None,
+            last: None,
         }
     }
 
     pub fn recognizer(&self) -> &Recognizer {
         &self.recognizer
+    }
+
+    /// The gesture that ended since the last call, with how far it went and
+    /// what was made of it (ticket 131). Taken, so a gesture is reported
+    /// once and an end with no gesture behind it reports nothing.
+    pub fn take_ended(&mut self) -> Option<GestureSummary> {
+        self.last.take()
+    }
+
+    /// Records the live gesture as ended. Called after the recognizer has
+    /// seen the end, so its outcome is the one for this gesture.
+    fn conclude(&mut self) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        self.last = Some(GestureSummary {
+            kind: live.kind,
+            fingers: live.fingers,
+            dx: live.dx,
+            dy: live.dy,
+            scale: live.scale,
+            angle: live.angle,
+            outcome: self.recognizer.last_outcome().cloned(),
+        });
     }
 
     pub fn events_scale(&self) -> EventScale {
@@ -331,12 +389,13 @@ impl EventRecognizer {
                 // The fingers left the pad. Whether that commits is the
                 // recognizer's value-at-release rule, not this module's.
                 produced.extend(self.recognizer.observe(&TouchFrame::lifted(event.at_ms)));
-                self.live = None;
+                self.conclude();
                 produced
             }
             CompositorPhase::Cancel => {
-                self.live = None;
-                self.recognizer.cancel(event.at_ms)
+                let produced = self.recognizer.cancel(event.at_ms);
+                self.conclude();
+                produced
             }
         }
     }

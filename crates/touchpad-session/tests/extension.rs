@@ -420,6 +420,22 @@ fn the_counterpart_is_accepted_only_when_it_runs_the_packaged_service() {
     assert_eq!(extension.matches("/proc/").count(), 1);
 }
 
+/// Ticket 131, seen on the owner's pad: the accelerated motion delta made a
+/// slow, deliberate four-finger swipe report 89 px where quick ones reported
+/// 139 to 1038, so the slow one fell short of the threshold and did nothing.
+/// The swipe is reported unaccelerated, as GNOME's own swipe tracker reads it,
+/// so the same finger travel is the same number at any speed.
+#[test]
+fn a_swipe_is_reported_unaccelerated_like_gnomes_own_tracker() {
+    let extension = code("extension.js");
+    let swipe = method_body(&extension, "_emitSwipe");
+    assert!(
+        swipe.contains("const [dx, dy] = event.get_gesture_motion_delta_unaccelerated();"),
+        "{swipe}"
+    );
+    assert!(!extension.contains("get_gesture_motion_delta()"));
+}
+
 /// Ticket 131: a restore writes what GNOME keeps when nothing is under way,
 /// `true`, never a value captured at suppression time, which could be GNOME's
 /// own `false` from the middle of a workspace animation.

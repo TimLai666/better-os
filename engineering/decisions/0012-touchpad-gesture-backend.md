@@ -256,4 +256,8 @@ not been observed against a hand.
 3. `ingest::EventScale::swipe_pad_pixels` is a recorded starting value of 1000,
    in the same sense as the thresholds above it: a compositor reports swipe
    motion in pixels and never says how big the pad is, and nothing has measured
-   this against a hand.
+   this against a hand. (Amended 2026-11-22, ticket 131: the swipe path has now
+   been seen against the owner's hand. The extension reported the accelerated
+   delta, which made a slow swipe fall short; it now reports the unaccelerated
+   one, as GNOME's own swipe tracker does, and the value stays until a hand's
+   unaccelerated travel is in the journal.)

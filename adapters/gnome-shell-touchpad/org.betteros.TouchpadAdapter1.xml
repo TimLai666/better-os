@@ -40,7 +40,7 @@
     </method>
     <!--
       phase: 0 begin, 1 update, 2 end, 3 cancel.
-      dx and dy are the compositor's motion since the previous event, in
+      dx and dy are the compositor's unaccelerated motion since the previous event, in
       pixels. scale is the pinch scale measured from the start of the gesture,
       so it is 1.0 at the beginning; angle_delta is the turn since the previous
       event, in radians. Accumulating the two relative figures is the client's
