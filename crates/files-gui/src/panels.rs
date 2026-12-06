@@ -1252,9 +1252,11 @@ impl FilesApp {
                 .border_color(p.card_stroke)
                 .hover(move |style| style.bg(hover))
                 .cursor_pointer()
-                .child(better_ui::icon_set::picture(
-                    crate::icons::drive_row_icon(&drive),
-                    32.0,
+                .child(crate::icons::drive_row_icon(&drive).element(
+                    px(32.0),
+                    better_ui::icon_set::Placement::Labelled,
+                    p,
+                    false,
                 ))
                 .child(
                     v_flex()

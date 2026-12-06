@@ -125,6 +125,11 @@ pub enum Notice {
         drive: String,
         detail: String,
     },
+    /// A drive could not be unmounted (ticket 330).
+    DriveUnmountFailed {
+        drive: String,
+        detail: String,
+    },
     /// A drive's "Mount automatically" could not be changed (ticket 127).
     AutoMountUnchanged {
         drive: String,
@@ -255,6 +260,10 @@ impl Notice {
             Notice::RetryGone => c.retry_gone.to_string(),
             Notice::DriveFailed { drive, detail } => c
                 .drive_failed
+                .replace("{drive}", drive)
+                .replace("{detail}", &crate::errors::explain(detail, c)),
+            Notice::DriveUnmountFailed { drive, detail } => c
+                .drive_unmount_failed
                 .replace("{drive}", drive)
                 .replace("{detail}", &crate::errors::explain(detail, c)),
             Notice::AutoMountUnchanged { drive, outcome } => c
@@ -2007,6 +2016,18 @@ impl FilesSession {
                     Err(EjectError::Failed(detail)) => Notice::DriveEjectFailed { drive, detail },
                 });
             }
+            DriveOutcome::Unmounted {
+                drive,
+                folder,
+                result,
+            } => {
+                if let Some(folder) = &folder {
+                    self.hub.resume_under(folder);
+                }
+                if let Err(detail) = result {
+                    self.notice = Some(Notice::DriveUnmountFailed { drive, detail });
+                }
+            }
             DriveOutcome::Unlocked { drive, result } => match result {
                 Ok(path) => self.apply_drive_outcome(key, DriveOutcome::Mounted(path)),
                 Err(UnlockError::Dismissed) => {}
@@ -2255,6 +2276,41 @@ impl FilesSession {
             drive: name,
             folder,
             result: (sources.eject)(&drive),
+        });
+    }
+
+    /// Unmounts one filesystem the running system does not use and leaves
+    /// its drive powered (ticket 330): Windows' partition beside Linux, which
+    /// has no Eject because its disk holds the running system. The rule is
+    /// [`crate::context_menu::unmountable`], asked again here.
+    pub fn unmount_drive(&mut self, key: &str) {
+        if self.is_drive_busy(key) {
+            return;
+        }
+        let Some(drive) = self.drives.iter().find(|drive| drive.key == key).cloned() else {
+            return;
+        };
+        if !crate::context_menu::unmountable(&drive) {
+            if let Some(reason) = drive.volume_use.refusal_detail() {
+                self.notice = Some(Notice::Key(reason));
+            }
+            return;
+        }
+        let Some(sources) = self.drive_sources.clone() else {
+            return;
+        };
+        let folder = drive.mount_point.clone();
+        if let Some(folder) = &folder {
+            self.hub.suspend_under(folder);
+        }
+        let name = drive.name(crate::i18n::copy(self.locale));
+        let busy = drive.key.clone();
+        self.spawn_drive_action(&busy, "files-drive-unmount", move || {
+            DriveOutcome::Unmounted {
+                drive: name,
+                folder,
+                result: (sources.unmount)(&drive),
+            }
         });
     }
 
@@ -3618,6 +3674,7 @@ impl FilesSession {
             | M::RemoveBookmark
             | M::Eject
             | M::Mount
+            | M::Unmount
             | M::Format
             | M::MountAutomatically
             | M::RetryMount => {}
@@ -4083,6 +4140,12 @@ enum DriveOutcome {
         /// The folder whose watches to take back.
         folder: Option<std::path::PathBuf>,
         result: Result<crate::drives::Ejected, crate::drives::EjectError>,
+    },
+    /// One filesystem was unmounted, or why not (ticket 330).
+    Unmounted {
+        drive: String,
+        folder: Option<std::path::PathBuf>,
+        result: Result<(), String>,
     },
 }
 

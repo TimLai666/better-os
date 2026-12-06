@@ -1261,6 +1261,7 @@ fn a_device_the_drive_listing_has_is_named_as_its_sidebar_row_names_it() {
             size: 1,
             ejectable: false,
             system_use: crate::drives::SystemUse::RunningSystem,
+            volume_use: crate::drives::SystemUse::RunningSystem,
             capacity: None,
             auto_mount: None,
             form: None,
