@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # better-boot-splash's maintainer scripts (engineering/specs/boot-splash.md,
-# ADR 0047): the Better OS splash is chosen the Debian way, as one candidate
+# ADR 0048): the Better OS splash is chosen the Debian way, as one candidate
 # of the `default.plymouth` alternative, and the initramfs of every installed
 # kernel is rebuilt whenever what it carries changes.
 #

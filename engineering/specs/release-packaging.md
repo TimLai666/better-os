@@ -135,7 +135,7 @@ schema fixture，不列入正式 release matrix。
 檢查，第一次發佈在 v0.2.9。從這一版起每個 release 有九個套件、36 個 `.deb` 與
 36 個 `.deb.sha256`，加上 `LICENSE` 與 `third-party-licenses.md` 共 74 個 assets。以下各 release 的數字描述的是當時發佈的內容，不隨之改寫。
 
-ticket 325 加了第十一個套件 `better-boot-splash`（ADR 0047）：Better OS 的
+ticket 325 加了第十一個套件 `better-boot-splash`（ADR 0048）：Better OS 的
 plymouth 開機畫面，是 two-step 佈景檔、GRUB 底色檔和 66 張 PNG，沒有執行檔。
 圖檔由 `crates/boot-splash-art` 在 `build-deb.sh` 裡從 `packaging/boot-splash/art`
 的 SVG 產生，repository 不放 PNG。內容與架構無關，但仍和

@@ -2,7 +2,7 @@
 
 What `better-boot-splash` promises, what it leaves out, and how to tell it is
 done. Why it is its own component and how it is switched on is
-[ADR 0047](/engineering/decisions/0047-better-os-boot-splash.md); the work is
+[ADR 0048](/engineering/decisions/0048-better-os-boot-splash.md); the work is
 ticket 325. Ticket 139 is why it must never wait for an end animation.
 
 ## What the person sees
@@ -123,7 +123,7 @@ method. The package's maintainer scripts (`packaging/maintainer/boot-splash.sh`)
 
 **Off without removal is not built.** Better Manager's Disable records the
 component off, but the splash keeps showing until it is removed: making it
-stop needs root, and the daemon has no method for it (ADR 0047, decision 2
+stop needs root, and the daemon has no method for it (ADR 0048, decision 2
 for the owner).
 
 ## How to tell it is done

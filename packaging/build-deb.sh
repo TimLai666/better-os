@@ -1250,7 +1250,7 @@ make_package better-storage \
     'Better OS external device removal service' \
     'Direct removal for external drives, with an honest ready-to-unplug state.'
 
-# The Better OS boot splash (ADR 0047, engineering/specs/boot-splash.md): a
+# The Better OS boot splash (ADR 0048, engineering/specs/boot-splash.md): a
 # plymouth two-step theme, data only. Its images are made here from their SVG
 # sources by better-boot-splash-art, which the cargo build above compiled, so
 # the repository holds no generated PNG. Its postinst makes it the

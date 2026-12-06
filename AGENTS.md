@@ -354,7 +354,7 @@ GUI or dependency compiles when the relevant command was not executed.
   `packaging/build-deb.sh` built then, for Ubuntu 22.04 and 24.04 on amd64 and
   arm64, and every manifest it shipped records the checksum of its own
   published 0.2.17 asset, verified after re-downloading the public release.
-  The eleventh package, `better-boot-splash` (ticket 325, ADR 0047), is built
+  The eleventh package, `better-boot-splash` (ticket 325, ADR 0048), is built
   and verified but in no release yet, so its manifest carries placeholder
   checksums like every unreleased component's; the first release with it has
   44 `.deb` files and 44 sidecars, 90 assets with `LICENSE` and
@@ -1041,7 +1041,7 @@ GUI or dependency compiles when the relevant command was not executed.
   charge limit card says so while it is true, until the top bar (ticket 157)
   draws the desktop's battery. None of it has been seen on the owner's desktop
   yet.
-- The Better OS boot splash (`better-boot-splash`, ticket 325, ADR 0047,
+- The Better OS boot splash (`better-boot-splash`, ticket 325, ADR 0048,
   `engineering/specs/boot-splash.md`) is a plymouth two-step theme and must
   never wait for an end animation: every mode of
   `packaging/boot-splash/better-os.plymouth` says `UseEndAnimation=false`,
@@ -1053,7 +1053,7 @@ GUI or dependency compiles when the relevant command was not executed.
   systemd runs (`packaging/maintainer/boot-splash.sh`): inside
   `better-manager-daemon.service`, `ProtectKernelModules=yes` hides
   `/usr/lib/modules` and mkinitramfs would build an initramfs without drivers.
-  Better Manager's Disable does not stop the splash (it needs root; ADR 0047
+  Better Manager's Disable does not stop the splash (it needs root; ADR 0048
   leaves it to the owner). The container check
   (`packaging/boot-splash/container/run.sh`) runs only in CI, and nobody
   has watched it boot on the owner's machine.

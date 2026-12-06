@@ -1273,7 +1273,7 @@ fi
 
 printf 'Verified %s (%s)\n' "$daemon_path" "$EXPECTED_ARCH"
 
-# The boot splash (ADR 0047): a plymouth two-step theme and nothing else. Its
+# The boot splash (ADR 0048): a plymouth two-step theme and nothing else. Its
 # images are generated, so the check reads what the package holds rather than
 # trusting the build: the theme file with no end animation in any mode, every
 # image two-step looks up, the 60 frames, and maintainer scripts that switch

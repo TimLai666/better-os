@@ -73,11 +73,11 @@ checks that the desktop entry is named after the window's `app_id`.
 package, no release publishes it, so its checksums are placeholders. It is a
 `replacement` whose `replaces` names the `default.plymouth` alternative it
 takes over rather than a theme, because the theme it outranks differs between
-Zorin OS and Ubuntu (ADR 0047). Its icon is `generic`, as the closed set has
+Zorin OS and Ubuntu (ADR 0048). Its icon is `generic`, as the closed set has
 no splash mark, and its `restart` is `reboot`: the splash is read from the
 initramfs. Like Better Git it has no user unit, extension, or on-disable
 program, but a splash shows without anyone opening it, so Better Manager's
-Disable leaves it showing; ADR 0047 leaves that to the owner.
+Disable leaves it showing; ADR 0048 leaves that to the owner.
 
 `better-files.yaml` is the first shipped manifest to declare
 `default_integrations`, so it is also the worked example of what the group is

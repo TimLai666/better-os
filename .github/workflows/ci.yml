@@ -431,7 +431,7 @@ jobs:
       - name: The hardware helpers run in their sandbox on a real systemd
         run: |
           bash packaging/hardware-unit/run.sh target/release/better-manager-daemon
-      # ADR 0047: the boot splash installed and removed by apt from inside a
+      # ADR 0048: the boot splash installed and removed by apt from inside a
       # unit sandboxed like better-manager-daemon.service, on a real systemd,
       # update-alternatives, initramfs-tools and two kernels; reads what each
       # initramfs really carries. A throwaway container, because it rebuilds

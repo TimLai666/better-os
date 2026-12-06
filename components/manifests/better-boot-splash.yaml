@@ -2,7 +2,7 @@ schema_version: 2
 id: better-boot-splash
 display_name: Better OS Boot Splash
 # A replacement: the package takes the default.plymouth alternative over from
-# the distribution's splash and gives it back on removal (ADR 0047).
+# the distribution's splash and gives it back on removal (ADR 0048).
 # `replaces` names that alternative rather than a theme, because the theme it
 # outranks differs between Zorin OS and Ubuntu; the spec lists them.
 component_type: replacement

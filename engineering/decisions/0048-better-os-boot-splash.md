@@ -1,4 +1,4 @@
-# ADR 0047: Better OS's boot splash is its own component, chosen through the default.plymouth alternative
+# ADR 0048: Better OS's boot splash is its own component, chosen through the default.plymouth alternative
 
 ## Status
 

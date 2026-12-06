@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The boot splash's end-to-end check (ADR 0047), inside the disposable
+# The boot splash's end-to-end check (ADR 0048), inside the disposable
 # container packaging/boot-splash/container/run.sh starts: systemd as PID 1, a
 # real dpkg, apt, update-alternatives, plymouth, initramfs-tools, and a kernel.
 # It installs and removes the built better-boot-splash package the way Better

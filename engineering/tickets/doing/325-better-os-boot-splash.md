@@ -2,7 +2,7 @@
 
 **Blocked by:** none
 
-**Blocked:** on the owner: ADR 0047's three decisions (the record itself,
+**Blocked:** on the owner: ADR 0048's three decisions (the record itself,
 how the component is turned off without removing it, and the artwork), and
 a real boot on the owner's machine.
 
@@ -22,7 +22,7 @@ Ticket 139 itself is not edited here (pull request 45 owns it).
 
 ## What to build
 
-- `engineering/specs/boot-splash.md` and ADR 0047.
+- `engineering/specs/boot-splash.md` and ADR 0048.
 - A two-step theme (`packaging/boot-splash/better-os.plymouth`) with
   `UseEndAnimation=false` and `UseFirmwareBackground=false` in all seven
   modes; the mark, the password card, field, bullet, padlock and Caps Lock
@@ -51,7 +51,7 @@ Ticket 139 itself is not edited here (pull request 45 owns it).
   manage displays" and plymouthd's `SIGRTMIN+21` is a fraction of a second
   (ticket 139's check). Removing it from Better Manager gives the previous
   splash back.
-- The owner has answered ADR 0047's decisions, and Disable either works or
+- The owner has answered ADR 0048's decisions, and Disable either works or
   is not offered for this component.
 
 ## Notes
@@ -70,7 +70,7 @@ Ticket 139 itself is not edited here (pull request 45 owns it).
 - The container check could not run on this machine (no Docker daemon); its
   first run is CI's.
 - Disable does not stop the splash: the component has no units, and
-  switching the alternative needs root. Until ADR 0047's decision 2 this is
+  switching the alternative needs root. Until ADR 0048's decision 2 this is
   a known gap against AGENTS.md's rule that disabling keeps a component off.
 - Two-step 24.004.60 has no HiDPI image lookup; at scale 2 the images are
   interpolated (spec, promise 7).

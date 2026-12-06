@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC1091,SC2015,SC2016 # the fragment is sourced by path at run time; checks read "test && pass || fail"; single quotes hold the stand-ins' own expansions
-# Drives packaging/maintainer/boot-splash.sh (ADR 0047) with the real
+# Drives packaging/maintainer/boot-splash.sh (ADR 0048) with the real
 # update-alternatives on a scratch root (--root, --admindir, --log all inside
 # it) and stand-ins for update-initramfs, systemd-run and systemd-detect-virt
 # that only record what they were asked. Nothing outside the scratch
