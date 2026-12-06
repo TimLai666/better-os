@@ -1272,3 +1272,149 @@ if ldd "$daemon_extract/usr/libexec/better-manager-daemon" | grep -q 'not found'
 fi
 
 printf 'Verified %s (%s)\n' "$daemon_path" "$EXPECTED_ARCH"
+
+# The boot splash (ADR 0047): a plymouth two-step theme and nothing else. Its
+# images are generated, so the check reads what the package holds rather than
+# trusting the build: the theme file with no end animation in any mode, every
+# image two-step looks up, the 60 frames, and maintainer scripts that switch
+# the default.plymouth alternative and rebuild every kernel's initramfs.
+splash_name="better-boot-splash"
+if [[ -n "$RELEASE_TARGET" ]]; then
+    splash_paths=("$DIST_DIR/${splash_name}_"*"_${RELEASE_TARGET}_${EXPECTED_ARCH}.deb")
+else
+    splash_paths=("$DIST_DIR/${splash_name}_"*.deb)
+fi
+if [[ ${#splash_paths[@]} -ne 1 ]]; then
+    printf 'Expected exactly one target-specific package for %s\n' "$splash_name" >&2
+    exit 1
+fi
+splash_path="${splash_paths[0]}"
+splash_extract="$WORK_DIR/$splash_name"
+splash_control="$WORK_DIR/$splash_name.control"
+if [[ ! -f "$splash_path" || ! -f "$splash_path.sha256" ]]; then
+    printf 'Missing package or checksum: %s\n' "$splash_name" >&2
+    exit 1
+fi
+(
+    cd "$DIST_DIR"
+    sha256sum --check "$(basename "$splash_path.sha256")"
+)
+[[ "$(dpkg-deb -f "$splash_path" Package)" == "$splash_name" ]] || {
+    printf 'Unexpected package name in %s\n' "$splash_path" >&2
+    exit 1
+}
+[[ "$(dpkg-deb -f "$splash_path" Architecture)" == "$EXPECTED_ARCH" ]] || {
+    printf '%s is not built for %s\n' "$splash_name" "$EXPECTED_ARCH" >&2
+    exit 1
+}
+[[ "$(dpkg-deb -f "$splash_path" Depends)" == "plymouth, plymouth-label, initramfs-tools" ]] || {
+    printf '%s depends on %s\n' "$splash_name" "$(dpkg-deb -f "$splash_path" Depends)" >&2
+    exit 1
+}
+[[ "$(dpkg-deb -f "$splash_path" Installed-Size)" =~ ^[1-9][0-9]*$ ]] || {
+    printf '%s has no Installed-Size\n' "$splash_name" >&2
+    exit 1
+}
+dpkg-deb --extract "$splash_path" "$splash_extract"
+dpkg-deb --control "$splash_path" "$splash_control"
+splash_dir="usr/share/plymouth/themes/better-os"
+for required_file in \
+    "$splash_dir/better-os.plymouth" \
+    "$splash_dir/better-os.grub" \
+    "$splash_dir/watermark.png" \
+    "$splash_dir/lock.png" \
+    "$splash_dir/entry.png" \
+    "$splash_dir/bullet.png" \
+    "$splash_dir/box.png" \
+    "$splash_dir/capslock.png" \
+    usr/share/doc/better-boot-splash/copyright \
+    usr/share/doc/better-boot-splash/THIRD-PARTY-LICENSES.md; do
+    if [[ ! -s "$splash_extract/$required_file" ]]; then
+        printf 'Missing %s in %s\n' "$required_file" "$splash_name" >&2
+        exit 1
+    fi
+done
+frames=("$splash_extract/$splash_dir"/throbber-*.png)
+if [[ ${#frames[@]} -ne 60 ]]; then
+    printf '%s has %d animation frames, not 60\n' "$splash_name" "${#frames[@]}" >&2
+    exit 1
+fi
+for index in $(seq -f '%04g' 1 60); do
+    [[ -s "$splash_extract/$splash_dir/throbber-$index.png" ]] || {
+        printf '%s lacks throbber-%s.png\n' "$splash_name" "$index" >&2
+        exit 1
+    }
+done
+# Every image is a PNG, and the watermark and every frame are the same size,
+# which is what puts the light on the mark.
+for image in "$splash_extract/$splash_dir"/*.png; do
+    [[ "$(head -c 8 "$image" | od -An -tx1 | tr -d ' \n')" == 89504e470d0a1a0a ]] || {
+        printf '%s is not a PNG\n' "$image" >&2
+        exit 1
+    }
+done
+png_size() { od -An -tu1 -j16 -N8 "$1" | tr -s ' ' | sed 's/^ //'; }
+watermark_size="$(png_size "$splash_extract/$splash_dir/watermark.png")"
+for frame in "${frames[@]}"; do
+    [[ "$(png_size "$frame")" == "$watermark_size" ]] || {
+        printf '%s is not the size of the watermark\n' "$frame" >&2
+        exit 1
+    }
+done
+# Nothing else: the theme, its grub colour, its images, and the notices.
+splash_files="$(cd "$splash_extract" && find . -type f | wc -l)"
+if [[ "$splash_files" -ne 70 ]]; then
+    printf '%s ships %d files, not 70:\n%s\n' "$splash_name" "$splash_files" "$(cd "$splash_extract" && find . -type f | sort)" >&2
+    exit 1
+fi
+theme_file="$splash_extract/$splash_dir/better-os.plymouth"
+grep -qx 'ModuleName=two-step' "$theme_file" &&
+    grep -qx "ImageDir=/$splash_dir" "$theme_file" || {
+    printf 'The boot splash theme is not a two-step theme reading its own directory\n' >&2
+    exit 1
+}
+for mode in boot-up shutdown reboot updates system-upgrade firmware-upgrade system-reset; do
+    awk -v group="[$mode]" '
+        $0 == group { inside = 1; next }
+        /^\[/ { inside = 0 }
+        inside && $0 == "UseEndAnimation=false" { found = 1 }
+        END { exit found ? 0 : 1 }
+    ' "$theme_file" || {
+        printf 'The boot splash mode %s does not turn its end animation off\n' "$mode" >&2
+        exit 1
+    }
+done
+if grep -Eiq '^UseEndAnimation=(1|y|yes|true)$' "$theme_file"; then
+    printf 'The boot splash turns an end animation on\n' >&2
+    exit 1
+fi
+cmp "$ROOT_DIR/packaging/boot-splash/better-os.plymouth" "$theme_file" >/dev/null || {
+    printf 'The packaged theme file is not packaging/boot-splash/better-os.plymouth\n' >&2
+    exit 1
+}
+# shellcheck disable=SC2016 # the maintainer script's own text, unexpanded
+grep -qF 'update-alternatives --install "$better_os_boot_splash_link" default.plymouth' "$splash_control/postinst" &&
+    grep -qF -- '--slave "$better_os_boot_splash_grub_link" default.plymouth.grub' "$splash_control/postinst" &&
+    grep -qx "better_os_boot_splash_priority=300" "$splash_control/postinst" &&
+    grep -qx 'better_os_boot_splash_postinst "$@"' "$splash_control/postinst" || {
+    printf 'The boot splash postinst does not register the default.plymouth alternative at 300\n' >&2
+    exit 1
+}
+# shellcheck disable=SC2016 # the maintainer script's own text, unexpanded
+grep -qF 'update-alternatives --remove default.plymouth "$better_os_boot_splash_theme"' "$splash_control/prerm" &&
+    grep -qx 'better_os_boot_splash_prerm "$@"' "$splash_control/prerm" || {
+    printf 'The boot splash prerm does not remove its alternative\n' >&2
+    exit 1
+}
+for script in postinst prerm; do
+    grep -qF 'update-initramfs -u -k all' "$splash_control/$script" &&
+        grep -qF 'systemd-run --quiet --wait --pipe --collect' "$splash_control/$script" || {
+        printf 'The boot splash %s does not rebuild every initramfs outside the daemon sandbox\n' "$script" >&2
+        exit 1
+    }
+done
+cmp "$ROOT_DIR/LICENSE" "$splash_extract/usr/share/doc/better-boot-splash/copyright" >/dev/null || {
+    printf 'Project license notice does not match repository LICENSE in %s\n' "$splash_name" >&2
+    exit 1
+}
+printf 'Verified %s (%s)\n' "$splash_path" "$EXPECTED_ARCH"

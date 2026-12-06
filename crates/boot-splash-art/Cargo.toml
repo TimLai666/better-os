@@ -1,0 +1,31 @@
+[package]
+name = "boot-splash-art"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Makes the Better OS boot splash's images from their SVG sources (packaging/boot-splash/art) and draws preview frames with two-step's own layout. Runs at package build time; not packaged (engineering/specs/boot-splash.md)."
+
+[lib]
+name = "boot_splash_art"
+path = "src/lib.rs"
+
+[[bin]]
+name = "better-boot-splash-art"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The SVG renderer GPUI already brings, at the version monitor-tray uses. No
+# text feature: no image in the theme has text, so the output depends on no
+# font installed on the build machine.
+resvg = { version = "0.46", default-features = false }
+# PNG and GIF encoders already in the graph (files-preview, resvg's default
+# features elsewhere).
+png = "0.18"
+gif = "0.14"
+
+[dev-dependencies]
+tempfile.workspace = true

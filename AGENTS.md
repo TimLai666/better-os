@@ -350,10 +350,15 @@ GUI or dependency compiles when the relevant command was not executed.
   Better OS component has a time-to-photon figure. And the idle CPU figure is a
   headless one: nothing asks the window to repaint, so it is the launcher's own
   idle cost and not a claim about a launcher on a running desktop.
-- All ten packages are published. `v0.2.17` carries every component
-  `packaging/build-deb.sh` builds, for Ubuntu 22.04 and 24.04 on amd64 and
-  arm64, and every shipped manifest now records the checksum of its own
-  published 0.2.17 asset, verified after re-downloading the public release. No
+- The ten packages of v0.2.17 are published. `v0.2.17` carries every component
+  `packaging/build-deb.sh` built then, for Ubuntu 22.04 and 24.04 on amd64 and
+  arm64, and every manifest it shipped records the checksum of its own
+  published 0.2.17 asset, verified after re-downloading the public release.
+  The eleventh package, `better-boot-splash` (ticket 325, ADR 0047), is built
+  and verified but in no release yet, so its manifest carries placeholder
+  checksums like every unreleased component's; the first release with it has
+  44 `.deb` files and 44 sidecars, 90 assets with `LICENSE` and
+  `third-party-licenses.md`. No other
   first party manifest carries a placeholder checksum any more;
   `components/manifests/better-files-example.yaml` is the one exception and is a
   schema fixture, not a released component. A version bump puts the placeholders
@@ -436,7 +441,7 @@ GUI or dependency compiles when the relevant command was not executed.
   the `better-manager` shipped in a release always carries the pre-release
   placeholder checksums for that release. That is now a fallback rather than the
   only path: ticket 41 and [ADR 0013](/engineering/decisions/0013-remote-catalog-refresh.md)
-  made the catalog refreshable, so a manager fetches the eight manifest files
+  made the catalog refreshable, so a manager fetches its catalog's manifest files
   from `main` over HTTPS, validates them with the same validator the compiled-in
   ones get, caches the result in the state directory, and shows the built-in
   catalog with a visible "may be outdated" state when it cannot. The placeholder
@@ -854,11 +859,11 @@ GUI or dependency compiles when the relevant command was not executed.
   it. Every published number is a page-cache number from an ext4 temporary
   directory: no spinning disk, no USB device with `fsync` per file, and no
   network share has been measured.
-- The built-in catalog now carries all eight component manifests, so
+- The built-in catalog now carries all nine component manifests, so
   `better-manager list` offers the whole suite and `better-manager defaults
   inspect` reports Better Files' declared file-manager integration rather than
   an empty state. Better Files is the only component that
-  declares a default integration; the other seven declare none, which is a
+  declares a default integration; the other eight declare none, which is a
   deferred Issue #10 decision and not an omission this catalog change made.
 - `packaging/prune-target.sh` frees build space: it lists what it would remove
   and removes it only with `--apply`. Run it on a worktree's own `target/` when
@@ -888,7 +893,7 @@ GUI or dependency compiles when the relevant command was not executed.
   host is `zorin` and not the Ubuntu base its release number comes from. That
   went public in v0.2.5 and it is a contract change for manifests, not only an
   internal one: `targets.distributions` is compared against the real ID, so a
-  third-party manifest listing only `ubuntu` is refused on Zorin. All eight
+  third-party manifest listing only `ubuntu` is refused on Zorin. All nine
   first-party manifests list both. The release axis is unaffected — 22.04 and
   24.04 still resolve through `UBUNTU_CODENAME` — and a file with no `ID` at all
   falls back to `ubuntu`, which is the only remaining thing to say about a host
@@ -1011,3 +1016,19 @@ GUI or dependency compiles when the relevant command was not executed.
   charge limit card says so while it is true, until the top bar (ticket 157)
   draws the desktop's battery. None of it has been seen on the owner's desktop
   yet.
+- The Better OS boot splash (`better-boot-splash`, ticket 325, ADR 0047,
+  `engineering/specs/boot-splash.md`) is a plymouth two-step theme and must
+  never wait for an end animation: every mode of
+  `packaging/boot-splash/better-os.plymouth` says `UseEndAnimation=false`,
+  because two-step defaults a mode that leaves it out to true and ticket 139's
+  hung `plymouth deactivate` is that wait. No `script`-module theme (it is
+  code). Its PNGs are made at package build by `crates/boot-splash-art` from
+  `packaging/boot-splash/art`; never check a generated PNG in. A maintainer
+  script that rebuilds the initramfs runs it in a transient system unit when
+  systemd runs (`packaging/maintainer/boot-splash.sh`): inside
+  `better-manager-daemon.service`, `ProtectKernelModules=yes` hides
+  `/usr/lib/modules` and mkinitramfs would build an initramfs without drivers.
+  Better Manager's Disable does not stop the splash (it needs root; ADR 0047
+  leaves it to the owner). The container check
+  (`packaging/boot-splash/container/run.sh`) runs only in CI, and nobody
+  has watched it boot on the owner's machine.

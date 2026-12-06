@@ -132,7 +132,8 @@ cargo build --release \
     -p awake-gui \
     -p storage-service \
     -p storage-platform \
-    -p window-attention-service
+    -p window-attention-service \
+    -p boot-splash-art
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 BUILD_DIR="$TARGET_DIR/release"
@@ -282,8 +283,18 @@ PACKAGE_HANDOFF_RETRY=0
 #                      it with --undo, postrm deletes what it set aside
 #                      (ticket 90, packaging/maintainer/before-removal-accounts.sh)
 PACKAGE_BEFORE_REMOVAL_ACCOUNTS=0
+#   PACKAGE_GENERATED  absolute path of a file this script made -> installed
+#                      path; for data that is built, not checked in (the boot
+#                      splash's PNG images, made from their SVG sources)
+PACKAGE_GENERATED=()
+#   PACKAGE_BOOT_SPLASH  1 for better-boot-splash: its postinst and prerm
+#                      register the theme as a default.plymouth alternative
+#                      and rebuild the initramfs (packaging/maintainer/boot-splash.sh)
+PACKAGE_BOOT_SPLASH=0
 
 reset_package_inputs() {
+    PACKAGE_GENERATED=()
+    PACKAGE_BOOT_SPLASH=0
     PACKAGE_BINARIES=()
     PACKAGE_DATA=()
     PACKAGE_DEPENDS=()
@@ -298,6 +309,29 @@ reset_package_inputs() {
     PACKAGE_RELEASES_KEYBOARD=0
     PACKAGE_HANDOFF_RETRY=0
     PACKAGE_BEFORE_REMOVAL_ACCOUNTS=0
+}
+
+# Appends the boot splash fragment (packaging/maintainer/boot-splash.sh) to
+# the package's postinst and prerm, creating each that does not exist yet.
+# Its failures fail the script: an initramfs that could not be rebuilt must
+# not leave the package looking installed.
+add_boot_splash_scripts() {
+    local staging_dir="$1"
+    local script path
+    for script in postinst prerm; do
+        path="$staging_dir/DEBIAN/$script"
+        if [[ ! -f "$path" ]]; then
+            printf '#!/bin/sh\nset -e\n' > "$path"
+            chmod 0755 "$path"
+        fi
+        {
+            printf '\n'
+            cat "$ROOT_DIR/packaging/maintainer/boot-splash.sh"
+            printf '\n'
+            # shellcheck disable=SC2016 # expanded by the maintainer script
+            printf 'better_os_boot_splash_%s "$@"\n' "$script"
+        } >> "$path"
+    done
 }
 
 # Appends the before-removal fragment to the package's prerm, postinst, and
@@ -534,6 +568,17 @@ make_package() {
         install -m 0644 "$ROOT_DIR/$source_path" "$staging_dir/$installed_path"
     done
 
+    for entry in ${PACKAGE_GENERATED[@]+"${PACKAGE_GENERATED[@]}"}; do
+        source_path="${entry%%:*}"
+        installed_path="${entry#*:}"
+        if [[ ! -f "$source_path" ]]; then
+            printf 'Missing generated packaging file: %s\n' "$source_path" >&2
+            exit 1
+        fi
+        mkdir -p "$staging_dir/$(dirname "$installed_path")"
+        install -m 0644 "$source_path" "$staging_dir/$installed_path"
+    done
+
     install -m 0644 "$ROOT_DIR/LICENSE" "$staging_dir/usr/share/doc/$package_name/copyright"
     install -m 0644 "$ROOT_DIR/docs/third-party-licenses.md" \
         "$staging_dir/usr/share/doc/$package_name/THIRD-PARTY-LICENSES.md"
@@ -645,6 +690,9 @@ make_package() {
     fi
     if ((PACKAGE_BEFORE_REMOVAL_ACCOUNTS == 1)); then
         add_before_removal_accounts "$staging_dir" "$package_name"
+    fi
+    if ((PACKAGE_BOOT_SPLASH == 1)); then
+        add_boot_splash_scripts "$staging_dir"
     fi
 
     add_installed_size "$staging_dir"
@@ -1201,3 +1249,28 @@ PACKAGE_DEPENDS=("dbus" "udisks2")
 make_package better-storage \
     'Better OS external device removal service' \
     'Direct removal for external drives, with an honest ready-to-unplug state.'
+
+# The Better OS boot splash (ADR 0047, engineering/specs/boot-splash.md): a
+# plymouth two-step theme, data only. Its images are made here from their SVG
+# sources by better-boot-splash-art, which the cargo build above compiled, so
+# the repository holds no generated PNG. Its postinst makes it the
+# default.plymouth alternative and rebuilds the initramfs of every kernel; its
+# prerm undoes both. plymouth-label draws the theme's text (messages, the
+# password prompt, the update titles); initramfs-tools is what carries the
+# theme to the next boot.
+BOOT_SPLASH_THEME_DIR="usr/share/plymouth/themes/better-os"
+BOOT_SPLASH_IMAGES="$WORK_DIR/boot-splash-images"
+"$BUILD_DIR/better-boot-splash-art" theme "$BOOT_SPLASH_IMAGES"
+PACKAGE_DATA_ONLY=1
+PACKAGE_DATA=(
+    "packaging/boot-splash/better-os.plymouth:$BOOT_SPLASH_THEME_DIR/better-os.plymouth"
+    "packaging/boot-splash/better-os.grub:$BOOT_SPLASH_THEME_DIR/better-os.grub"
+)
+for image in "$BOOT_SPLASH_IMAGES"/*.png; do
+    PACKAGE_GENERATED+=("$image:$BOOT_SPLASH_THEME_DIR/${image##*/}")
+done
+PACKAGE_DEPENDS=("plymouth" "plymouth-label" "initramfs-tools")
+PACKAGE_BOOT_SPLASH=1
+make_package better-boot-splash \
+    'Better OS boot splash' \
+    'The Better OS mark and a calm progress ring while the machine starts and stops, with no end animation to wait for.'

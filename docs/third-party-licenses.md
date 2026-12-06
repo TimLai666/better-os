@@ -10,11 +10,11 @@ It does not replace the license text supplied by each upstream project.
 ## Review summary
 
 - Root project license: `GPL-3.0-or-later`.
-- Resolved Cargo packages: 988.
-- Packages with an SPDX license expression: 986.
+- Resolved Cargo packages: 989.
+- Packages with an SPDX license expression: 987.
 - Packages with only a license-file field: 0.
 - Packages without package-level license metadata: 2.
-- `Cargo.lock` SHA-256: `bf770adbcddb9e75e1e07dafb2d0301ea36bf4d6daf494f219abfc5d76f7e60f`.
+- `Cargo.lock` SHA-256: `0bf1496094134f4768c5edf43993244c50c268f1c81671a8a8335becb10d7b3e`.
 
 The 2 package(s) without package-level license metadata are
 listed separately below. Their pinned upstream checkout contains both
@@ -28,7 +28,7 @@ source of truth for those packages.
 | `MIT OR Apache-2.0` | 424 |
 | `MIT` | 203 |
 | `Apache-2.0 OR MIT` | 79 |
-| `GPL-3.0-or-later` | 76 |
+| `GPL-3.0-or-later` | 77 |
 | `MIT/Apache-2.0` | 41 |
 | `Apache-2.0` | 32 |
 | `Unicode-3.0` | 18 |
@@ -88,6 +88,7 @@ Better OS does not relicense or silently select a different expression.
 | `better-actions` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `better-core` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `better-ui` | `0.2.17` | `GPL-3.0-or-later` | workspace |
+| `boot-splash-art` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `cbindgen` | `0.28.0` | `MPL-2.0` | [crates.io](https://crates.io/crates/cbindgen/0.28.0) |
 | `defaults-core` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `defaults-platform` | `0.2.17` | `GPL-3.0-or-later` | workspace |
@@ -274,6 +275,7 @@ keeps its own license.
 | `block2` | `0.5.1` | `MIT` | [crates.io](https://crates.io/crates/block2/0.5.1) |
 | `block2` | `0.6.2` | `MIT` | [crates.io](https://crates.io/crates/block2/0.6.2) |
 | `blocking` | `1.6.2` | `Apache-2.0 OR MIT` | [crates.io](https://crates.io/crates/blocking/1.6.2) |
+| `boot-splash-art` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `borsh` | `1.8.0` | `MIT OR Apache-2.0` | [crates.io](https://crates.io/crates/borsh/1.8.0) |
 | `bstr` | `1.13.0` | `MIT OR Apache-2.0` | [crates.io](https://crates.io/crates/bstr/1.13.0) |
 | `built` | `0.8.1` | `MIT` | [crates.io](https://crates.io/crates/built/0.8.1) |

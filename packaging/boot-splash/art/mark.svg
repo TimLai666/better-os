@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" width="112" height="112">
+  <!-- The Better OS mark on the boot splash (watermark.png). Original artwork
+       drawn for this project, GPL-3.0-or-later like the rest of the
+       repository; no third-party artwork. A tile in the two accent blues of
+       DESIGN.md (#60cdff, the dark appearance's accent, to #005fb8, the
+       light appearance's), lit from the top left, holding two rising
+       chevrons: better, one step up. -->
+  <defs>
+    <linearGradient id="tile" x1="16" y1="8" x2="96" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#60cdff"/>
+      <stop offset="1" stop-color="#005fb8"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="8" x2="0" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="96" height="96" rx="26" fill="url(#tile)"/>
+  <rect x="8" y="8" width="96" height="96" rx="26" fill="url(#light)"/>
+  <rect x="8.5" y="8.5" width="95" height="95" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+  <path d="M35 80 L56 59 L77 80" fill="none" stroke="#ffffff" stroke-opacity="0.5" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35 57 L56 36 L77 57" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -120,7 +120,7 @@ impl MetadataWatch {
 /// The manifests this build ships, as the manager's own built-in catalog
 /// holds them (`manager-core`'s `catalog.rs`). Read here only for one fact:
 /// which desktop entry each component installs.
-const MANIFESTS: [&str; 8] = [
+const MANIFESTS: [&str; 9] = [
     include_str!("../../../components/manifests/better-manager.yaml"),
     include_str!("../../../components/manifests/better-monitor.yaml"),
     include_str!("../../../components/manifests/better-launcher.yaml"),
@@ -129,6 +129,7 @@ const MANIFESTS: [&str; 8] = [
     include_str!("../../../components/manifests/better-touchpad.yaml"),
     include_str!("../../../components/manifests/better-awake.yaml"),
     include_str!("../../../components/manifests/better-storage.yaml"),
+    include_str!("../../../components/manifests/better-boot-splash.yaml"),
 ];
 
 /// The component the manager installs, updates, and removes.
