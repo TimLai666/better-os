@@ -172,6 +172,9 @@ pictures! {
         Computer "computer",
         RemoteComputer "remote-computer",
         SystemDrive "system-drive",
+        // The system drive with no mark, for the running distribution's
+        // logo to be drawn on (ticket 330).
+        SystemDriveBase "system-drive-base",
         Drive "drive",
         ExternalDrive "external-drive",
         MemoryCard "memory-card",

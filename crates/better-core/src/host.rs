@@ -151,6 +151,12 @@ pub fn running_system_name() -> Option<String> {
     system_name(&read_os_release().ok()?)
 }
 
+/// The icon name the running system's os-release gives as its logo
+/// (`LOGO=`, os-release(5)), or `None` when it names none (ticket 330).
+pub fn running_system_logo() -> Option<String> {
+    os_release_field(&read_os_release().ok()?, "LOGO")
+}
+
 /// Pulls one `KEY=` value out of an os-release file, unquoting it.
 pub fn os_release_field(content: &str, key: &str) -> Option<String> {
     content.lines().find_map(|line| {

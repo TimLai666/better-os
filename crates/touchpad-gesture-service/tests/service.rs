@@ -532,6 +532,117 @@ fn a_suppression_left_by_an_older_service_is_lifted_when_the_adapter_attaches() 
     assert!(mentions(&run.journal, "from before this service started"));
 }
 
+/// A four-finger swipe to the left shaped like the owner's slow one of
+/// 2026-11-22 (117 small updates over half a second, 88.7 in all, then
+/// reported accelerated): short of the 105 units a slow swipe needs.
+fn owners_slow_swipe_left(from_ms: u64) -> Vec<SessionEvent> {
+    let swipe_x = |phase: u32, fingers: u32, dx: f64, dy: f64, at_ms: u64| {
+        SessionEvent::Gesture(ShellGestureEvent::Swipe {
+            phase,
+            fingers,
+            dx,
+            dy,
+            at_ms,
+            device: None,
+        })
+    };
+    let mut events = vec![swipe_x(0, 4, 0.0, 0.0, from_ms)];
+    for step in 1..=116 {
+        events.push(swipe_x(1, 4, -88.7 / 116.0, 0.0, from_ms + step * 4));
+    }
+    events.push(swipe_x(2, 4, 0.0, 0.0, from_ms + 509));
+    events
+}
+
+/// Ticket 131: a swipe that does nothing says why. The "gesture ended" line
+/// carries how far it went, which gesture it was nearest, the progress it
+/// reached and the threshold it needed, and nothing else about the person.
+#[test]
+fn a_swipe_that_does_nothing_says_how_far_it_went_and_why() {
+    let mut events = owners_slow_swipe_left(0);
+    // Three fingers: GNOME's, and nothing of ours is on for three.
+    events.push(swipe(0, 3, 0.0, 2_000));
+    events.push(swipe(1, 3, -5.0, 2_016));
+    events.push(swipe(2, 3, 0.0, 2_032));
+    events.extend(four_finger_swipe_up(4_000));
+    events.push(SessionEvent::Stop);
+    let run = run(mac_style(), ScriptedSession::new(true, events));
+    let ended: Vec<&String> = run
+        .journal
+        .iter()
+        .filter(|line| line.starts_with("gesture ended"))
+        .collect();
+    assert_eq!(ended.len(), 3, "{:?}", run.journal);
+    assert_eq!(
+        ended[0],
+        "gesture ended: swipe with 4 fingers on an unknown device, the global profile; \
+         moved 89 units left and 0 units down (unaccelerated); workspace-next reached 0.51 \
+         of the 0.60 it needed (peak 0.51) and was released at 0.3 times the commit speed: \
+         released short, nothing performed"
+    );
+    assert_eq!(
+        ended[1],
+        "gesture ended: swipe with 3 fingers on an unknown device, the global profile; \
+         moved 0 units right and 5 units up (unaccelerated); no gesture is on for 3 fingers"
+    );
+    assert!(
+        ended[2].ends_with(
+            "moved 0 units right and 320 units up (unaccelerated); overview reached 1.00 of the 0.60 \
+             it needed: completed"
+        ),
+        "{}",
+        ended[2]
+    );
+}
+
+/// Ticket 131: a quick flick shorter than the slow commit distance is
+/// performed, and the journal says it committed by speed.
+#[test]
+fn a_quick_flick_commits_by_speed_and_the_journal_says_so() {
+    let flick = |phase: u32, dx: f64, at_ms: u64| {
+        SessionEvent::Gesture(ShellGestureEvent::Swipe {
+            phase,
+            fingers: 4,
+            dx,
+            dy: 0.0,
+            at_ms,
+            device: None,
+        })
+    };
+    // 100 units to the left in 40 ms: 2.5 units per ms, short of the 105 a
+    // slow swipe needs.
+    let mut events = vec![flick(0, 0.0, 0)];
+    for step in 1..=5 {
+        events.push(flick(1, -20.0, step * 8));
+    }
+    events.push(flick(2, 0.0, 48));
+    events.push(SessionEvent::Stop);
+    let run = run(mac_style(), ScriptedSession::new(true, events));
+    let ended: Vec<&String> = run
+        .journal
+        .iter()
+        .filter(|line| line.starts_with("gesture ended"))
+        .collect();
+    assert_eq!(ended.len(), 1, "{:?}", run.journal);
+    assert!(
+        ended[0].ends_with(
+            "moved 100 units left and 0 units down (unaccelerated); workspace-next reached \
+             0.57 of the 0.60 it needed and was released moving on at 4.2 times the commit \
+             speed: committed by speed"
+        ),
+        "{}",
+        ended[0]
+    );
+    assert!(
+        mentions(
+            &run.journal,
+            "performed workspace.next for workspace-next (the global profile): done"
+        ),
+        "{:?}",
+        run.journal
+    );
+}
+
 #[test]
 fn every_gesture_and_action_is_one_journal_line() {
     let mut events = four_finger_swipe_up(0);

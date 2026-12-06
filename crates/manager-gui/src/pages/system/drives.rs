@@ -55,6 +55,11 @@ pub(crate) struct Copy {
     /// The running system's drive when its os-release names no system.
     pub(crate) unnamed_system: &'static str,
     pub(crate) system_drive: &'static str,
+    /// A filesystem the running system mounted for itself other than `/`
+    /// (ticket 330); `{path}`.
+    pub(crate) system_folder: &'static str,
+    /// One the running system uses that is not mounted (swap).
+    pub(crate) system_held: &'static str,
     pub(crate) internal: &'static str,
     pub(crate) removable: &'static str,
     /// `{path}`.
@@ -95,6 +100,8 @@ static EN: Copy = Copy {
     unnamed: "{size} drive",
     unnamed_system: "System drive",
     system_drive: "System drive · always mounted",
+    system_folder: "Used by the system at {path} · always mounted",
+    system_held: "Used by the running system",
     internal: "Internal",
     removable: "Removable",
     mounted_at: "Mounted at {path}",
@@ -129,6 +136,8 @@ static ZH_TW: Copy = Copy {
     unnamed: "{size} 磁碟",
     unnamed_system: "系統磁碟",
     system_drive: "系統磁碟・一律掛載",
+    system_folder: "系統使用中（{path}）・一律掛載",
+    system_held: "正在執行的系統使用中",
     internal: "內接",
     removable: "外接",
     mounted_at: "掛載於 {path}",
@@ -213,7 +222,20 @@ fn name_words(name: DriveName<'_>, c: &Copy) -> String {
 pub(crate) fn description(drive: &Drive, c: &Copy) -> String {
     let auto = drive.auto_mount.as_ref();
     match auto.and_then(|auto| auto.locked.as_ref()) {
-        Some(Locked::SystemDrive) => return c.system_drive.to_string(),
+        // Words from facts (ticket 330): "always mounted" only for what is
+        // mounted, and "system drive" only for the one at `/`.
+        Some(Locked::SystemDrive) => {
+            // The place the system uses it, not where it was first
+            // mounted: `/media/tim/Data` bound to `/srv/data` is used at
+            // `/srv/data` (review of ticket 330).
+            return match (&drive.mount_point, drive.kind, &drive.volume_use) {
+                (Some(_), DriveKind::System, _) => c.system_drive.to_string(),
+                (Some(_), _, drive_mounts::listing::SystemUse::SystemFolder { path }) => c
+                    .system_folder
+                    .replace("{path}", &path.display().to_string()),
+                _ => c.system_held.to_string(),
+            };
+        }
         Some(Locked::SystemTable { line, .. }) => {
             return c.system_table.replace("{line}", &line.to_string());
         }
@@ -517,9 +539,14 @@ impl ManagerApp {
                 );
             }
             content = content.child(toggle);
-            let icon = match drive.kind {
-                DriveKind::Removable | DriveKind::Optical => Picture::ExternalDrive,
-                _ => Picture::Drive,
+            // The running system's drive is drawn as in Better Files, with
+            // the running distribution's own logo (ticket 330).
+            let icon: better_ui::icon_set::Glyph = match drive.kind {
+                DriveKind::System => {
+                    better_ui::icon_set::Glyph::SystemDrive(better_ui::icon_set::system_logo())
+                }
+                DriveKind::Removable | DriveKind::Optical => Picture::ExternalDrive.into(),
+                _ => Picture::Drive.into(),
             };
             let card_ = SettingsCard::new(
                 ElementId::named_usize("system-drive", index),
@@ -562,6 +589,7 @@ mod tests {
             size: 512_000_000_000,
             ejectable: false,
             system_use: drive_mounts::listing::SystemUse::Free,
+            volume_use: drive_mounts::listing::SystemUse::Free,
             capacity: None,
             auto_mount: None,
             form: None,
@@ -604,6 +632,7 @@ mod tests {
             });
             assert!(description(&windows, c).contains('4'));
             let mut system = drive(DriveKind::System, Some("AA"), None);
+            system.mount_point = Some("/".into());
             system.auto_mount = Some(AutoMount {
                 on: true,
                 locked: Some(Locked::SystemDrive),
@@ -636,6 +665,75 @@ mod tests {
         }
         assert_eq!(bytes(32_000_000_000), "29.8 GB");
         assert_eq!(bytes(512_000_000_000), "477 GB");
+    }
+
+    /// Ticket 330, the owner's report: on a dual-boot disk only Zorin OS
+    /// is "always mounted"; Windows' partition is an ordinary internal
+    /// partition whose switch is the person's, and nothing that is not
+    /// mounted is ever called "always mounted".
+    #[test]
+    fn only_what_the_system_mounted_is_called_always_mounted() {
+        use drive_mounts::choice::{SystemFiles, setting};
+        let files = SystemFiles {
+            fstab: drive_mounts::fstab::Fstab::parse(
+                "UUID=AA / ext4 errors=remount-ro 0 1\n/swapfile none swap sw 0 0\n",
+            )
+            .map_err(|e| e.to_string()),
+            rules: drive_mounts::rules::Rules::parse("").map_err(|e| e.to_string()),
+        };
+        for c in [&EN, &ZH_TW] {
+            let mut zorin = drive(DriveKind::System, Some("AA"), None);
+            zorin.mount_point = Some("/".into());
+            zorin.system_use = drive_mounts::listing::SystemUse::RunningSystem;
+            zorin.volume_use = drive_mounts::listing::SystemUse::RunningSystem;
+            zorin.auto_mount = setting(&zorin, &files);
+            assert_eq!(description(&zorin, c), c.system_drive);
+            let mut windows = drive(DriveKind::Internal, Some("01D9"), Some("OS"));
+            windows.size = 733_000_000_000;
+            // On the NVMe disk the system runs from.
+            windows.drive_object = Some("/org/freedesktop/UDisks2/drives/nvme".into());
+            windows.system_use = drive_mounts::listing::SystemUse::RunningSystem;
+            windows.volume_use = drive_mounts::listing::SystemUse::Free;
+            windows.auto_mount = setting(&windows, &files);
+            let auto = windows.auto_mount.clone().unwrap();
+            assert!(!auto.on && auto.locked.is_none(), "{auto:?}");
+            let words = description(&windows, c);
+            assert!(!words.contains(c.system_drive), "{words}");
+            assert!(words.ends_with(c.not_mounted), "{words}");
+            windows.mount_point = Some("/media/tim/OS".into());
+            assert!(
+                description(&windows, c)
+                    .ends_with(&c.mounted_at.replace("{path}", "/media/tim/OS"))
+            );
+            // `/home` on its own partition: the system's, in its own words.
+            let mut home = drive(DriveKind::Internal, Some("40E"), Some("home"));
+            home.mount_point = Some("/home".into());
+            home.volume_use = drive_mounts::listing::SystemUse::SystemFolder {
+                path: "/home".into(),
+            };
+            home.auto_mount = setting(&home, &files);
+            assert_eq!(
+                description(&home, c),
+                c.system_folder.replace("{path}", "/home")
+            );
+            home.mount_point = None;
+            assert_eq!(description(&home, c), c.system_held);
+            // Mounted first in the person's media folder and bound to
+            // `/srv/data`: used at `/srv/data`.
+            let mut bound = drive(DriveKind::Internal, Some("DA7A"), Some("Data"));
+            bound.mount_point = Some("/media/tim/Data".into());
+            bound.volume_use = drive_mounts::listing::SystemUse::SystemFolder {
+                path: "/srv/data".into(),
+            };
+            bound.auto_mount = setting(&bound, &files);
+            assert_eq!(
+                description(&bound, c),
+                c.system_folder.replace("{path}", "/srv/data")
+            );
+            // Swap, mounted nowhere a person sees: no path is made up.
+            bound.volume_use = drive_mounts::listing::SystemUse::Swap;
+            assert_eq!(description(&bound, c), c.system_held);
+        }
     }
 
     /// Ticket 171: a drive the daemon refused (one holding swap or `/home`,

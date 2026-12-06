@@ -256,4 +256,24 @@ not been observed against a hand.
 3. `ingest::EventScale::swipe_pad_pixels` is a recorded starting value of 1000,
    in the same sense as the thresholds above it: a compositor reports swipe
    motion in pixels and never says how big the pad is, and nothing has measured
-   this against a hand.
+   this against a hand. (Amended 2026-11-22, ticket 131: the swipe path has now
+   been seen against the owner's hand. The extension reported the accelerated
+   delta, which made a slow swipe fall short; it now reports the unaccelerated
+   one, as GNOME's own swipe tracker does. Those are libinput's units, about
+   10.5 to the millimetre on a touchpad, not pixels, so the single value is
+   now `swipe_pad_units_x` ≈ 972 and `swipe_pad_units_y` ≈ 729, so a slow
+   swipe commits at 105 and about 79 units: about half of where GNOME 46
+   commits its own (200 and 150), chosen so every swipe that worked for the
+   owner on 0.2.17 still works, to be confirmed by the next release's
+   journal. Arming stays at about 33 and 25 units, apart from the commit,
+   and a swipe arms on the axis that moved most in raw units, as GNOME
+   decides its own. An armed swipe released moving on at GNOME's 0.6 units
+   per millisecond (measured over the 150 ms before the release, as
+   `swipeTracker.js` does) commits whatever its length, and one moving back
+   at it cancels, a deliberate simplification stricter than GNOME's
+   projection to the nearest snap point; so for swipes the "value at
+   release decides" rule of the thresholds above holds below that speed.
+   Pinches have no speed rule, as GNOME has none, which keeps the launcher's
+   recognizer (a pinch, decided by the value at release) in agreement. Not yet measured
+   against a hand; ticket 131 has the sources and an estimate from the
+   owner's recorded swipes.)

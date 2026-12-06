@@ -19,6 +19,14 @@
 //! booted ISO's `/isodevice`…), holds swap in use (a partition or a swap
 //! file), or is named by an `/etc/fstab` line outside Better OS's own block.
 //!
+//! **A disk and a filesystem are two answers** (ticket 330). A disk is held
+//! when anything on it is ([`SystemDrives::of_drive`]); a filesystem is
+//! held only when it is itself what the system uses
+//! ([`SystemDrives::of_volume`]). Windows' partition on the disk Linux runs
+//! from is on a held disk, so the disk is never ejected or formatted, and is
+//! itself free, so it may be unmounted and its automatic mounting is the
+//! person's choice.
+//!
 //! **Unknown is never Free.** A drive is [`SystemUse::Free`] only when the
 //! mount table could be read, every held mount and swap was traced to a
 //! drive, and this drive is not one of them. Anything short of that is
@@ -163,6 +171,17 @@ impl SystemUse {
         matches!(self, SystemUse::Free)
     }
 
+    /// Whether a volume with this use is one the running system has mounted
+    /// for itself (`/`, a system folder, swap), so its "Mount automatically"
+    /// choice is not the person's (ticket 330). An fstab line says so in its
+    /// own words, and an unknown use takes nothing away by being left on.
+    pub fn keeps_mounted(&self) -> bool {
+        matches!(
+            self,
+            SystemUse::RunningSystem | SystemUse::SystemFolder { .. } | SystemUse::Swap
+        )
+    }
+
     /// The typed reason a refused request carries
     /// (`storage.system.running_system`, …); `None` for a free drive.
     pub fn refusal(&self) -> Option<&'static str> {
@@ -255,7 +274,8 @@ pub struct SystemSources {
     pub sources: Vec<SystemSource>,
     /// The device each `/etc/fstab` line outside Better OS's block names
     /// (`UUID=…`, `LABEL=…`, `PARTUUID=…`, `/dev/…`), and each systemd mount
-    /// unit's `What=` under `/etc/systemd/system` and `/run/systemd/system`.
+    /// unit's `What=` under `/etc/systemd/system`, `/run/systemd/system` and
+    /// the generators' three directories (none under `/mnt/better-os`).
     pub fstab: Vec<String>,
     /// Whose `/media/<name>/` folders are a person's ([`is_person_media`]).
     pub people: People,
@@ -429,6 +449,17 @@ fn mount_unit_sources(directory: &Path) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(&unit) else {
             continue;
         };
+        // Better OS's own block in fstab comes back from systemd's fstab
+        // generator as units under `/mnt/better-os`: those are Better OS's
+        // mounts, not the system's.
+        let ours = text.lines().any(|line| {
+            line.trim()
+                .strip_prefix("Where=")
+                .is_some_and(|place| Path::new(place.trim()).starts_with(MOUNT_BASE))
+        });
+        if ours {
+            continue;
+        }
         for line in text.lines() {
             if let Some(what) = line.trim().strip_prefix("What=") {
                 let what = unquoted_tag(what.trim());
@@ -630,13 +661,23 @@ impl SystemSources {
         let mut fstab = std::fs::read_to_string(etc.join("fstab"))
             .map(|text| parse_fstab(&text))
             .unwrap_or_default();
-        // Mount units an administrator or a package wrote (not the ones
-        // systemd generates from fstab, under /run/systemd/generator).
+        // Mount units an administrator or a package wrote, and the ones
+        // systemd's generators wrote this boot (systemd.generator(7): any of
+        // the normal, early and late directories may hold a mount unit), so
+        // a gpt-auto `/efi` or `/boot` automount that has not fired yet is
+        // the system's too (review of ticket 330). A generated unit for an
+        // fstab line names what that line already does.
         let run = roots
             .proc
             .parent()
             .map_or_else(|| PathBuf::from("/run"), |root| root.join("run"));
-        for directory in [etc.join("systemd/system"), run.join("systemd/system")] {
+        for directory in [
+            etc.join("systemd/system"),
+            run.join("systemd/system"),
+            run.join("systemd/generator"),
+            run.join("systemd/generator.early"),
+            run.join("systemd/generator.late"),
+        ] {
             for what in mount_unit_sources(&directory) {
                 if !fstab.contains(&what) {
                     fstab.push(what);
@@ -835,10 +876,23 @@ pub fn drive_object_of<'a>(
 
 /// Which drives hold something of the running system: the one answer every
 /// caller asks.
+///
+/// Two questions have two answers (ticket 330). [`SystemDrives::of_drive`]
+/// and [`SystemDrives::of_device`] are about the **disk**: whether it may be
+/// ejected, powered off or formatted as a whole, which is refused when any
+/// volume on it is held. [`SystemDrives::of_volume`] is about one
+/// **filesystem**: whether it is one the running system needs (`/`, `/boot`,
+/// `/boot/efi`, `/usr`, `/var`, `/home`, swap, an administrator's fstab
+/// line), which is what decides whether it may be unmounted and whether its
+/// "Mount automatically" choice is the person's. Windows' partition on the
+/// disk Linux runs from is held as a disk and free as a volume.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SystemDrives {
     /// Drive object → what it holds.
     held: BTreeMap<String, SystemUse>,
+    /// UDisks2 block object → what the running system uses it for: the
+    /// volume itself, and the containers it is unlocked from.
+    volumes: BTreeMap<String, SystemUse>,
     /// The mount table was read and every held source was traced to a
     /// drive: a drive not in `held` is free.
     complete: bool,
@@ -859,6 +913,7 @@ impl SystemDrives {
         };
         let mut found = Self {
             held: BTreeMap::new(),
+            volumes: BTreeMap::new(),
             complete: true,
         };
         for source in &sources.sources {
@@ -903,7 +958,7 @@ impl SystemDrives {
             .iter()
             .filter(|device| device.block.id_type.as_deref() == Some("btrfs"))
             .filter_map(|device| {
-                let held = found.of_device(device, devices);
+                let held = found.of_volume(device);
                 let uuid = device.block.id_uuid.clone()?;
                 (!held.permits_removal() && held != SystemUse::Unknown).then_some((uuid, held))
             })
@@ -919,21 +974,36 @@ impl SystemDrives {
         found
     }
 
-    /// Marks the drive `device` is on; false when it is on none.
+    /// Marks `device`, the containers it is unlocked from, and the drive it
+    /// is on; false when it is on no drive.
     fn hold(
         &mut self,
         device: &PlatformDevice,
         devices: &[PlatformDevice],
         held: SystemUse,
     ) -> bool {
+        fn raise(map: &mut BTreeMap<String, SystemUse>, key: &str, held: &SystemUse) {
+            let entry = map.entry(key.to_string()).or_insert(SystemUse::Free);
+            *entry = std::mem::replace(entry, SystemUse::Free).strongest(held.clone());
+        }
+        let mut current = device;
+        for _ in 0..8 {
+            raise(&mut self.volumes, &current.address.object_path, &held);
+            let Some(backing) = current.block.crypto_backing.as_deref() else {
+                break;
+            };
+            let Some(next) = devices
+                .iter()
+                .find(|other| other.address.object_path == backing)
+            else {
+                break;
+            };
+            current = next;
+        }
         let Some(drive) = drive_object_of(device, devices) else {
             return false;
         };
-        let entry = self
-            .held
-            .entry(drive.to_string())
-            .or_insert(SystemUse::Free);
-        *entry = std::mem::replace(entry, SystemUse::Free).strongest(held);
+        raise(&mut self.held, drive, &held);
         true
     }
 
@@ -951,9 +1021,24 @@ impl SystemDrives {
         }
     }
 
-    /// What the drive a volume is on holds.
+    /// What the drive a volume is on holds: the disk's answer, for Eject,
+    /// power-off and Format of the drive as a whole.
     pub fn of_device(&self, device: &PlatformDevice, devices: &[PlatformDevice]) -> SystemUse {
         self.of_drive(drive_object_of(device, devices))
+    }
+
+    /// What the running system uses this one volume for (ticket 330): held
+    /// when it, or a volume unlocked from it, is mounted outside a person's
+    /// media folders, is swap in use, or is named by an fstab line outside
+    /// Better OS's block. Another partition on the same disk is free. Free
+    /// only when everything was traced, as for a drive.
+    /// An unlocked container answers for what is inside it.
+    pub fn of_volume(&self, device: &PlatformDevice) -> SystemUse {
+        match self.volumes.get(&device.address.object_path) {
+            Some(held) => held.clone(),
+            None if self.complete => SystemUse::Free,
+            None => SystemUse::Unknown,
+        }
     }
 }
 
@@ -1141,6 +1226,71 @@ mod tests {
         assert_eq!(of(&read, &[backup], "/d/backup"), SystemUse::SystemTable);
     }
 
+    /// Review of ticket 330: a unit a generator wrote this boot counts, in
+    /// each of the three directories systemd gives generators, so an
+    /// automount for the EFI partition that has not fired yet holds it;
+    /// the units systemd makes of Better OS's own fstab block do not.
+    #[test]
+    fn generated_mount_units_count_and_better_os_s_own_do_not() {
+        let (root, roots) = tree();
+        std::fs::write(roots.proc.join("self/mounts"), "").unwrap();
+        for (directory, unit, what, place) in [
+            (
+                "generator.late",
+                "efi.mount",
+                "/dev/disk/by-partuuid/0e5f-01",
+                "/efi",
+            ),
+            (
+                "generator",
+                "boot.mount",
+                "/dev/disk/by-uuid/B007-0001",
+                "/boot",
+            ),
+            ("generator.early", "srv.mount", "LABEL=Early", "/srv"),
+            (
+                "generator",
+                "mnt-better\\x2dos-01D9.mount",
+                "/dev/disk/by-uuid/01D9",
+                "/mnt/better-os/01D9",
+            ),
+        ] {
+            let dir = root.path().join("run/systemd").join(directory);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(unit),
+                format!("[Mount]\nWhat={what}\nWhere={place}\n"),
+            )
+            .unwrap();
+        }
+        // gpt-auto's automount stands for its mount unit beside it.
+        std::fs::write(
+            root.path().join("run/systemd/generator.late/efi.automount"),
+            "[Automount]\nWhere=/efi\n",
+        )
+        .unwrap();
+        let read = SystemSources::read(&roots).unwrap();
+        for expected in [
+            "/dev/disk/by-partuuid/0e5f-01",
+            "/dev/disk/by-uuid/B007-0001",
+            "LABEL=Early",
+        ] {
+            assert!(read.fstab.iter().any(|spec| spec == expected), "{read:?}");
+        }
+        assert!(
+            !read.fstab.iter().any(|spec| spec.contains("01D9")),
+            "{read:?}"
+        );
+        let mut esp = volume("/b/p1", "/dev/nvme0n1p1", Some("/d/nvme"), &[]);
+        esp.block.partition_uuid = Some("0E5F-01".into());
+        let mut windows = volume("/b/p3", "/dev/nvme0n1p3", Some("/d/nvme"), &[]);
+        windows.block.id_uuid = Some("01D9".into());
+        let devices = [esp, windows];
+        let system = SystemDrives::find(&devices, Some(&read));
+        assert_eq!(system.of_volume(&devices[0]), SystemUse::SystemTable);
+        assert_eq!(system.of_volume(&devices[1]), SystemUse::Free);
+    }
+
     /// Second review: a system path mounted from a partition of a loop
     /// device is traced through the loop device's backing file.
     #[test]
@@ -1235,6 +1385,210 @@ mod tests {
             SystemUse::RunningSystem
         );
         assert_eq!(system.of_device(&devices[3], &devices), SystemUse::Free);
+    }
+
+    /// An internal NVMe partition, as UDisks2 reports one.
+    fn nvme(object: &str, node: &str, kind: &str, mounted: &[&str]) -> PlatformDevice {
+        let mut device = volume(object, node, Some("/d/nvme"), mounted);
+        device.block.id_type = Some(kind.into());
+        if let Some(drive) = device.drive.as_mut() {
+            drive.removable = false;
+            drive.connection_bus = String::new();
+        }
+        device
+    }
+
+    fn by_object<'a>(devices: &'a [PlatformDevice], object: &str) -> &'a PlatformDevice {
+        devices
+            .iter()
+            .find(|device| device.address.object_path == object)
+            .unwrap()
+    }
+
+    /// Ticket 330, the owner's machine on 2026-11-22: Windows and Zorin OS
+    /// on one NVMe disk, Windows' partition mounted on demand at
+    /// `/media/tim/OS` (ntfs-3g, `fuseblk`), swap in a file on `/`.
+    #[test]
+    fn windows_on_the_system_disk_is_a_free_volume_on_a_held_disk() {
+        let devices = [
+            nvme("/b/p1", "/dev/nvme0n1p1", "vfat", &["/boot/efi"]),
+            nvme("/b/p3", "/dev/nvme0n1p3", "ntfs", &["/media/tim/OS"]),
+            nvme("/b/p4", "/dev/nvme0n1p4", "ntfs", &[]),
+            nvme("/b/p5", "/dev/nvme0n1p5", "ext4", &["/"]),
+            nvme("/b/p6", "/dev/nvme0n1p6", "vfat", &[]),
+            volume("/b/sdc1", "/dev/sdc1", Some("/d/stick"), &[]),
+        ];
+        let mounts = parse_mounts(
+            "/dev/nvme0n1p5 / ext4 rw 0 0\n/dev/nvme0n1p1 /boot/efi vfat rw 0 0\n/dev/nvme0n1p3 /media/tim/OS fuseblk rw 0 0\n",
+        );
+        let swaps = parse_swaps("Filename Type Size Used Priority\n/swapfile file 1 0 -2\n");
+        let sources = SystemSources::from_tables(
+            &mounts,
+            &swaps,
+            parse_fstab(
+                "UUID=286dc6c1 / ext4 errors=remount-ro 0 1\nUUID=5227-E38C /boot/efi vfat umask=0077 0 1\n/swapfile none swap sw 0 0\n",
+            ),
+            People::Listed(vec!["tim".into()]),
+            // The swap file is on the root filesystem.
+            |node, _, file| match (node, file) {
+                (_, Some(_)) => vec!["/dev/nvme0n1p5".to_string()],
+                (Some(node), None) => vec![node.to_string()],
+                _ => Vec::new(),
+            },
+        );
+        let system = SystemDrives::find(&devices, Some(&sources));
+        // The disk: never ejected or formatted.
+        assert_eq!(system.of_drive(Some("/d/nvme")), SystemUse::RunningSystem);
+        let windows = by_object(&devices, "/b/p3");
+        assert_eq!(
+            system.of_device(windows, &devices),
+            SystemUse::RunningSystem
+        );
+        // Windows' partition itself: the person's.
+        assert_eq!(system.of_volume(windows), SystemUse::Free);
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p4")),
+            SystemUse::Free
+        );
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p5")),
+            SystemUse::RunningSystem
+        );
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p1")),
+            SystemUse::SystemFolder {
+                path: "/boot/efi".into()
+            }
+        );
+        // Another disk is free as a disk and as a volume.
+        let stick = by_object(&devices, "/b/sdc1");
+        assert_eq!(system.of_device(stick, &devices), SystemUse::Free);
+        assert_eq!(system.of_volume(stick), SystemUse::Free);
+    }
+
+    #[test]
+    fn a_separate_home_and_a_second_internal_disk_are_told_apart() {
+        let mut data = volume("/b/sda1", "/dev/sda1", Some("/d/sata"), &[]);
+        data.block.id_type = Some("ext4".into());
+        let devices = [
+            nvme("/b/p2", "/dev/nvme0n1p2", "ext4", &["/"]),
+            nvme("/b/p3", "/dev/nvme0n1p3", "ext4", &["/home"]),
+            nvme("/b/p4", "/dev/nvme0n1p4", "ext4", &[]),
+            data,
+        ];
+        let sources = SystemSources::parse(
+            "/dev/nvme0n1p2 / ext4 rw 0 0\n/dev/nvme0n1p3 /home ext4 rw 0 0\n",
+            "",
+        );
+        let system = SystemDrives::find(&devices, Some(&sources));
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p3")),
+            SystemUse::SystemFolder {
+                path: "/home".into()
+            }
+        );
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p4")),
+            SystemUse::Free
+        );
+        let second = by_object(&devices, "/b/sda1");
+        assert_eq!(system.of_volume(second), SystemUse::Free);
+        assert_eq!(system.of_device(second, &devices), SystemUse::Free);
+    }
+
+    /// LUKS on a partition with the mapped device at `/`: the container is
+    /// held as a volume (it is what the root is unlocked from), the other
+    /// partitions of the disk are not.
+    #[test]
+    fn an_encrypted_root_holds_its_container_and_nothing_beside_it() {
+        let mut container = nvme("/b/p3", "/dev/nvme0n1p3", "crypto_LUKS", &[]);
+        container.block.id_uuid = Some("luks-uuid".into());
+        let mut cleartext = volume("/b/dm0", "/dev/dm-0", None, &[]);
+        cleartext.block.crypto_backing = Some("/b/p3".into());
+        cleartext.block.symlinks = vec!["/dev/mapper/luks-1234".into()];
+        let devices = [
+            nvme("/b/p2", "/dev/nvme0n1p2", "ext4", &["/boot"]),
+            container,
+            cleartext,
+            nvme("/b/p4", "/dev/nvme0n1p4", "ntfs", &[]),
+        ];
+        let sources = SystemSources::parse(
+            "/dev/mapper/luks-1234 / ext4 rw 0 0\n/dev/nvme0n1p2 /boot ext4 rw 0 0\n",
+            "",
+        );
+        let system = SystemDrives::find(&devices, Some(&sources));
+        for object in ["/b/dm0", "/b/p3"] {
+            assert_eq!(
+                system.of_volume(by_object(&devices, object)),
+                SystemUse::RunningSystem,
+                "{object}"
+            );
+        }
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p4")),
+            SystemUse::Free
+        );
+        assert_eq!(system.of_drive(Some("/d/nvme")), SystemUse::RunningSystem);
+    }
+
+    /// LVM: the root's logical volume is traced through its slaves to the
+    /// physical volume's partition; another partition of the disk is free.
+    #[test]
+    fn an_lvm_root_holds_its_logical_and_physical_volume_only() {
+        let mut physical = nvme("/b/p3", "/dev/nvme0n1p3", "LVM2_member", &[]);
+        physical.block.id_uuid = Some("pv".into());
+        let mut logical = volume("/b/dm1", "/dev/dm-1", None, &[]);
+        logical.block.symlinks = vec!["/dev/mapper/vg-root".into()];
+        let devices = [
+            physical,
+            logical,
+            nvme("/b/p4", "/dev/nvme0n1p4", "ntfs", &[]),
+        ];
+        // What `SystemSources::read` makes of `/dev/mapper/vg-root` through
+        // `/sys/class/block/dm-1/slaves`.
+        let sources = SystemSources {
+            sources: vec![SystemSource {
+                held: SystemUse::RunningSystem,
+                nodes: vec![
+                    "/dev/mapper/vg-root".into(),
+                    "/dev/dm-1".into(),
+                    "/dev/nvme0n1p3".into(),
+                ],
+                zfs_pool: None,
+            }],
+            ..SystemSources::default()
+        };
+        let system = SystemDrives::find(&devices, Some(&sources));
+        for object in ["/b/dm1", "/b/p3"] {
+            assert_eq!(
+                system.of_volume(by_object(&devices, object)),
+                SystemUse::RunningSystem,
+                "{object}"
+            );
+        }
+        assert_eq!(
+            system.of_volume(by_object(&devices, "/b/p4")),
+            SystemUse::Free
+        );
+        assert_eq!(system.of_drive(Some("/d/nvme")), SystemUse::RunningSystem);
+    }
+
+    #[test]
+    fn a_volume_is_unknown_when_something_was_not_traced_and_an_fstab_line_holds_it() {
+        let mut named = nvme("/b/p4", "/dev/nvme0n1p4", "ntfs", &[]);
+        named.block.id_uuid = Some("01D9".into());
+        let devices = [named, nvme("/b/p5", "/dev/nvme0n1p5", "ntfs", &[])];
+        let fstab = SystemSources::parse_with_fstab("", "", "UUID=01D9 /win ntfs defaults 0 0\n");
+        let system = SystemDrives::find(&devices, Some(&fstab));
+        assert_eq!(system.of_volume(&devices[0]), SystemUse::SystemTable);
+        assert_eq!(system.of_volume(&devices[1]), SystemUse::Free);
+        let untraced = SystemSources::parse("/dev/sdz9 / ext4 rw 0 0\n", "");
+        let system = SystemDrives::find(&devices, Some(&untraced));
+        assert_eq!(system.of_volume(&devices[1]), SystemUse::Unknown);
+        assert_eq!(
+            SystemDrives::find(&devices, None).of_volume(&devices[1]),
+            SystemUse::Unknown
+        );
     }
 
     #[test]
