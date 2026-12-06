@@ -42,9 +42,6 @@ splash, especially after Restart, once for good (forced power-off).
   30 clean boots still leave about a 6 % chance), or a journal that shows the
   short gap together with a display change during the splash, the case that
   used to hang.
-- Reporting the two plymouth defects upstream and to Ubuntu's plymouth
-  package, and GDM's untimed `plymouth deactivate` to GNOME, is still open
-  and is the owner's decision.
 - Ask the owner whether an external monitor (DP-2 is connected now) was
   plugged in during the stuck boots of 2026-11-16 20:42, 20:43 and
   2026-12-06 14:31. The lost signal needs the displays of `card1` to change
@@ -287,3 +284,10 @@ makes, since this hang would hold it the same way.
   `zorin-logo.grub` slave, and the initrds rebuilt for every installed kernel
   (`update-initramfs -u -k all`). The owner runs the commands; no agent runs
   them. Not yet confirmed on the machine.
+- 2026-12-06, owner: 「算了」 to reporting upstream. Nothing is filed. The
+  plymouth defect is already plymouth/plymouth#346 with a fix proposed in
+  !524; GDM's untimed `plymouth deactivate` has no upstream report, and
+  `zorin-logo` is the only installed theme with `UseEndAnimation=true`
+  (Ubuntu's `bgrt` and `spinner` set it false). Drafts for a #346 comment, a
+  GDM issue and a Zorin report were written outside the repository; ask
+  again only if the owner brings it up.
