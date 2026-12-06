@@ -28,6 +28,10 @@ type CodeLine = (SharedString, Vec<(std::ops::Range<usize>, Token)>);
 enum Content {
     Loading,
     Image(PathBuf),
+    /// A picture the window's loader cannot show as it should be seen (HEIF,
+    /// AVIF, RAW, or a photo stored on its side), decoded at the window's
+    /// size by the one picture decoder (ticket 331).
+    Picture(Arc<RenderImage>),
     Markdown(SharedString),
     Code {
         lines: Vec<CodeLine>,
@@ -129,7 +133,7 @@ fn mime_of(path: &Path) -> Option<String> {
 fn load(path: &Path, scratch: &Path, c: &'static Copy, max_frame: (u32, u32)) -> Content {
     let mime = mime_of(path);
     match view_kind(path, mime.as_deref()) {
-        ViewKind::Image => Content::Image(path.to_path_buf()),
+        ViewKind::Image => picture(path, mime.as_deref(), c, max_frame),
         ViewKind::Markdown => match read_text(path) {
             Some((text, _)) => Content::Markdown(text.into()),
             None => Content::Message(c.preview_unreadable.into()),
@@ -193,6 +197,58 @@ fn load(path: &Path, scratch: &Path, c: &'static Copy, max_frame: (u32, u32)) ->
             Some(_) => code(path, None, c),
             None => Content::Message(c.preview_not_previewable.into()),
         },
+    }
+}
+
+/// A picture: from its file through the window's loader when it shows the
+/// file as it should be seen (zooming stays sharp, a GIF animates), and
+/// otherwise decoded at the window's size.
+fn picture(path: &Path, mime: Option<&str>, c: &'static Copy, max_frame: (u32, u32)) -> Content {
+    use files_preview::picture::{self, PictureError};
+    let Some(kind) = picture::kind_of(path, mime) else {
+        return Content::Message(c.preview_unsupported_picture.into());
+    };
+    if picture::window_draws_as_stored(path, kind) {
+        return Content::Image(path.to_path_buf());
+    }
+    let programs =
+        files_preview::thumbnails::load_thumbnailers(&files_platform::xdg::data_dirs_from_env());
+    let edge = max_frame.0.max(max_frame.1).clamp(256, 4096);
+    match picture::decode(
+        path,
+        kind,
+        edge,
+        &files_preview::PreviewLimits::default(),
+        &programs,
+        &files_preview::CancelToken::new(),
+    ) {
+        Ok(decoded) => {
+            let (width, height) = decoded.image.dimensions();
+            let bgra = files_gui::preview::bgra(decoded.image.as_raw());
+            match image::RgbaImage::from_raw(width, height, bgra) {
+                Some(buffer) => {
+                    Content::Picture(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+                }
+                None => Content::Message(c.preview_decode_failed.into()),
+            }
+        }
+        Err(PictureError::Unavailable) => Content::Message(c.preview_unsupported_picture.into()),
+        Err(PictureError::TooLarge { limit, actual }) => {
+            Content::Message(files_gui::preview::degrade_message(
+                &files_preview::DegradeReason::TooLarge { limit, actual },
+                c,
+            ))
+        }
+        Err(PictureError::TooManyPixels { limit, actual }) => {
+            Content::Message(files_gui::preview::degrade_message(
+                &files_preview::DegradeReason::TooManyPixels { limit, actual },
+                c,
+            ))
+        }
+        Err(PictureError::Unreadable(_)) => Content::Message(c.preview_unreadable.into()),
+        Err(PictureError::Failed(_) | PictureError::Cancelled) => {
+            Content::Message(c.preview_decode_failed.into())
+        }
     }
 }
 
@@ -461,12 +517,16 @@ impl PreviewApp {
         }
     }
 
-    /// Gives the shown video frame's texture back before the content goes.
+    /// Gives the shown video frame's or picture's texture back before the
+    /// content goes.
     fn release_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Content::Media(media) = &mut self.content
             && let Some(old) = media.frame.take()
         {
             cx.drop_image(old, Some(window));
+        }
+        if let Content::Picture(picture) = &self.content {
+            cx.drop_image(picture.clone(), Some(window));
         }
     }
 
@@ -597,9 +657,14 @@ impl PreviewApp {
         match &self.content {
             Content::Loading => message(c.preview_loading.into()),
             Content::Message(text) => message(text.clone()),
-            Content::Image(path) => {
+            Content::Image(_) | Content::Picture(_) => {
                 let width = f32::from(viewport.width) * self.zoom;
                 let height = (f32::from(viewport.height) - 48.0) * self.zoom;
+                let source = match &self.content {
+                    Content::Picture(picture) => ImageSource::Render(picture.clone()),
+                    Content::Image(path) => ImageSource::from(path.clone()),
+                    _ => unreachable!("matched above"),
+                };
                 div()
                     .id("image")
                     .size_full()
@@ -608,7 +673,7 @@ impl PreviewApp {
                     .items_center()
                     .justify_center()
                     .child(
-                        img(path.clone())
+                        img(source)
                             .w(px(width))
                             .h(px(height))
                             .object_fit(ObjectFit::Contain),

@@ -359,6 +359,21 @@ pub const SENTENCES: &[(&str, &str, &str)] = &[
         "無法讀取這個檔案來預覽。",
     ),
     (
+        "files.preview.degraded.unsupported_picture",
+        "Preview is not available for this kind of picture.",
+        "這種圖片無法預覽。",
+    ),
+    (
+        "files.preview.degraded.too_many_pixels",
+        "This picture has too many pixels to preview.",
+        "這張圖片的像素太多，無法預覽。",
+    ),
+    (
+        "files.preview.degraded.timed_out",
+        "The file did not answer in time for a preview.",
+        "這個檔案沒有及時回應，無法預覽。",
+    ),
+    (
         "files.preview.error.cancelled",
         "The preview was stopped.",
         "預覽已經停止。",

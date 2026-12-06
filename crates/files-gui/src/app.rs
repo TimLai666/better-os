@@ -146,6 +146,10 @@ pub struct FilesApp {
     pub(crate) catalog_generation: u64,
     /// The LocalSend list's generation the window last drew.
     pub(crate) localsend_generation: u64,
+    /// The preview pane's picture as a texture, with the generation it was
+    /// made from (ticket 331), so it is uploaded once and given back when it
+    /// changes.
+    pub(crate) preview_picture: Option<(u64, std::sync::Arc<gpui::RenderImage>)>,
     /// Counts this window among the process's open Better Files windows.
     window_count: Option<crate::restart::WindowCount>,
     /// Watches for an update and restarts into it (ticket 105).
@@ -218,7 +222,7 @@ impl FilesApp {
             // vector built out of the desktop entry.
             spawner: Box::new(app_catalog_platform::SystemSpawner),
             link: Box::new(crate::devices::SharedLink(link)),
-            preview: PreviewPanel::default(),
+            preview: PreviewPanel::from_env(),
         });
         // The drives in the sidebar and on "This PC" (ticket 122).
         session.set_drive_sources(crate::drives::DriveSources::from_env());
@@ -444,6 +448,7 @@ impl FilesApp {
             _chooser_subscription: None,
             catalog_generation: 0,
             localsend_generation: 0,
+            preview_picture: None,
             window_count: Some(crate::restart::WindowCount::open()),
             update_restart: better_ui::restart::UpdateRestart::new(
                 APP_ID,
@@ -568,6 +573,7 @@ impl FilesApp {
                         cx.notify();
                     }
                     if app.session.is_listing()
+                        || app.session.preview.is_waiting()
                         || app.session.is_refreshing()
                         || app.session.folder_sizes.is_busy()
                         || app.session.jobs.iter().any(|job| !job.state.is_terminal())

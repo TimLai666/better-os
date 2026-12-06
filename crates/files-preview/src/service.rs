@@ -11,10 +11,11 @@
 //! whatever has arrived. A result whose id is not the current one is dropped by
 //! the caller, because a preview of the previous selection is not a preview.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::{CancelToken, Preview, PreviewEngine, PreviewRequest};
 
@@ -45,14 +46,33 @@ struct Job {
     cancel: CancelToken,
 }
 
+/// A worker that has been inside one job this long, with that job already
+/// withdrawn, is taken to be held in a read that does not return (a remote
+/// folder whose server went away). The next request gets a new worker.
+pub const STUCK_AFTER: Duration = Duration::from_secs(2);
+
+/// At most this many workers at once, stuck ones included, so a folder of
+/// files on a dead server costs a bounded number of threads.
+pub const MAX_WORKERS: usize = 4;
+
+/// One worker: where to send it jobs, and since when it has been busy.
+struct Worker {
+    jobs: Sender<Job>,
+    busy_since: Arc<Mutex<Option<Instant>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
 /// The worker, its channels, and the token for whatever is in flight.
 pub struct PreviewService {
+    engine: Arc<PreviewEngine>,
     next_id: AtomicU64,
-    jobs: Sender<Job>,
+    results_tx: Sender<PreviewOutcome>,
     results: Mutex<Receiver<PreviewOutcome>>,
     /// The token of the newest request. Held so a new request can cancel it.
     in_flight: Mutex<Option<CancelToken>>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Worker>,
+    /// Workers alive, the current one and any left in a stuck read.
+    live: Arc<AtomicUsize>,
 }
 
 impl Default for PreviewService {
@@ -63,49 +83,33 @@ impl Default for PreviewService {
 
 impl PreviewService {
     pub fn new(engine: Arc<PreviewEngine>) -> Self {
-        let (jobs, job_rx) = channel::<Job>();
-        let (result_tx, results) = channel::<PreviewOutcome>();
-        let worker = std::thread::Builder::new()
-            .name("files-preview".to_string())
-            .spawn(move || {
-                // Ends when the sender drops, which is when the service does.
-                while let Ok(job) = job_rx.recv() {
-                    if job.cancel.is_cancelled() {
-                        // Superseded while it was queued. Nothing is read.
-                        let _ = result_tx.send(PreviewOutcome {
-                            id: job.id,
-                            request: job.request,
-                            preview: None,
-                        });
-                        continue;
-                    }
-                    let preview = engine.preview(&job.request, &job.cancel).ok();
-                    if result_tx
-                        .send(PreviewOutcome {
-                            id: job.id,
-                            request: job.request,
-                            preview,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .expect("preview worker thread");
+        let (results_tx, results) = channel::<PreviewOutcome>();
+        let live = Arc::new(AtomicUsize::new(0));
+        let worker = spawn_worker(Arc::clone(&engine), results_tx.clone(), Arc::clone(&live));
         Self {
+            engine,
             next_id: AtomicU64::new(1),
-            jobs,
+            results_tx,
             results: Mutex::new(results),
             in_flight: Mutex::new(None),
-            worker: Some(worker),
+            worker: Mutex::new(worker),
+            live,
         }
+    }
+
+    /// How many workers are alive: one, unless reads that do not return left
+    /// others behind. Tests and diagnostics.
+    pub fn live_workers(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
     }
 
     /// Asks for a preview, cancelling whatever was in flight.
     ///
     /// Returns the id the answer will carry. This does no I/O and takes no
-    /// lock the worker holds, so calling it from a frame is free.
+    /// lock the worker holds while it reads, so calling it from a frame is
+    /// free. When the worker has been held in one withdrawn job for
+    /// [`STUCK_AFTER`], it is left to finish on its own and a new worker takes
+    /// this request.
     pub fn request(&self, request: PreviewRequest) -> RequestId {
         let id = RequestId(self.next_id.fetch_add(1, Ordering::SeqCst));
         let cancel = CancelToken::new();
@@ -115,9 +119,29 @@ impl PreviewService {
                 previous.cancel();
             }
         }
+        let mut worker = self.worker.lock().expect("preview worker lock");
+        let stuck = worker
+            .busy_since
+            .lock()
+            .ok()
+            .and_then(|since| *since)
+            .is_some_and(|since| since.elapsed() >= STUCK_AFTER);
+        if stuck && self.live.load(Ordering::SeqCst) < MAX_WORKERS {
+            // Dropping the old sender lets the old worker end once its read
+            // returns; its late answer carries an id nobody wants.
+            let mut old = std::mem::replace(
+                &mut *worker,
+                spawn_worker(
+                    Arc::clone(&self.engine),
+                    self.results_tx.clone(),
+                    Arc::clone(&self.live),
+                ),
+            );
+            drop(old.handle.take());
+        }
         // A closed channel means the worker died, which the next poll reports
         // as no results rather than as a panic in a frame.
-        let _ = self.jobs.send(Job {
+        let _ = worker.jobs.send(Job {
             id,
             request,
             cancel,
@@ -155,13 +179,82 @@ impl PreviewService {
 impl Drop for PreviewService {
     fn drop(&mut self) {
         self.cancel_in_flight();
+        let Ok(worker) = self.worker.get_mut() else {
+            return;
+        };
         // Dropping the job sender ends the worker's loop. Joining keeps a
-        // half-finished decode from outliving the engine it borrows.
+        // half-finished decode from outliving the engine it borrows, unless
+        // the worker is held in a read that does not return: closing the
+        // window must not wait on a dead server.
         let (dead, _) = channel();
-        let jobs = std::mem::replace(&mut self.jobs, dead);
-        drop(jobs);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        drop(std::mem::replace(&mut worker.jobs, dead));
+        let stuck = worker
+            .busy_since
+            .lock()
+            .ok()
+            .and_then(|since| *since)
+            .is_some_and(|since| since.elapsed() >= STUCK_AFTER);
+        if let Some(handle) = worker.handle.take()
+            && !stuck
+        {
+            let _ = handle.join();
         }
+    }
+}
+
+/// Starts a worker. It ends when its job sender is dropped.
+fn spawn_worker(
+    engine: Arc<PreviewEngine>,
+    result_tx: Sender<PreviewOutcome>,
+    live: Arc<AtomicUsize>,
+) -> Worker {
+    let (jobs, job_rx) = channel::<Job>();
+    let busy_since = Arc::new(Mutex::new(None));
+    let busy = Arc::clone(&busy_since);
+    live.fetch_add(1, Ordering::SeqCst);
+    let handle = std::thread::Builder::new()
+        .name("files-preview".to_string())
+        .spawn(move || {
+            struct Alive(Arc<AtomicUsize>);
+            impl Drop for Alive {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _alive = Alive(live);
+            while let Ok(job) = job_rx.recv() {
+                if job.cancel.is_cancelled() {
+                    // Superseded while it was queued. Nothing is read.
+                    let _ = result_tx.send(PreviewOutcome {
+                        id: job.id,
+                        request: job.request,
+                        preview: None,
+                    });
+                    continue;
+                }
+                if let Ok(mut since) = busy.lock() {
+                    *since = Some(Instant::now());
+                }
+                let preview = engine.preview(&job.request, &job.cancel).ok();
+                if let Ok(mut since) = busy.lock() {
+                    *since = None;
+                }
+                if result_tx
+                    .send(PreviewOutcome {
+                        id: job.id,
+                        request: job.request,
+                        preview,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .expect("preview worker thread");
+    Worker {
+        jobs,
+        busy_since,
+        handle: Some(handle),
     }
 }

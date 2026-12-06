@@ -31,6 +31,7 @@ pub mod cancel;
 pub mod folder;
 pub mod image_provider;
 pub mod media;
+pub mod picture;
 pub mod service;
 pub mod text;
 pub mod thumbnails;
@@ -142,11 +143,14 @@ impl PreviewRequest {
 pub struct ImagePreview {
     pub width: u32,
     pub height: u32,
-    /// The dimensions of the file itself, which is what the details panel
-    /// shows. The thumbnail above is usually smaller.
-    pub source_width: u32,
-    pub source_height: u32,
+    /// The picture's own size as it is seen (its EXIF orientation applied),
+    /// which is what the pane states. `None` when only a thumbnailer's
+    /// smaller copy was read and the picture's own size is not known.
+    pub source_size: Option<(u32, u32)>,
     pub format: &'static str,
+    /// True for a drawing that has no size of its own worth keeping (SVG):
+    /// the pane may draw it larger than `width` × `height`.
+    pub scalable: bool,
     /// Row-major RGBA, `width * height * 4` bytes.
     pub rgba: Vec<u8>,
 }
@@ -183,6 +187,9 @@ pub enum DegradeReason {
     /// The file is over the size limit. The limit is carried so the pane can
     /// state it rather than saying "too large" and leaving the user guessing.
     TooLarge { limit: u64, actual: u64 },
+    /// A picture whose header says it has more pixels than the limit.
+    /// Counted in pixels, so the pane does not state it as a file size.
+    TooManyPixels { limit: u64, actual: u64 },
     /// A text provider found bytes that are not text.
     Binary,
     /// The parser ran and failed. The string is the decoder's own message.
@@ -191,6 +198,12 @@ pub enum DegradeReason {
     ParserFaulted,
     /// The file could not be read at all.
     Unreadable(String),
+    /// A picture of a kind nothing on this computer decodes: one this build
+    /// does not know, or one whose installed thumbnailer is missing.
+    UnsupportedPicture,
+    /// The file did not answer within the deadline (a remote folder whose
+    /// server went away). Carries the deadline, in seconds.
+    TimedOut { seconds: u64 },
 }
 
 impl DegradeReason {
@@ -200,10 +213,13 @@ impl DegradeReason {
         match self {
             DegradeReason::NoProvider => "files.preview.degraded.no_provider",
             DegradeReason::TooLarge { .. } => "files.preview.degraded.too_large",
+            DegradeReason::TooManyPixels { .. } => "files.preview.degraded.too_many_pixels",
             DegradeReason::Binary => "files.preview.degraded.binary",
             DegradeReason::DecodeFailed(_) => "files.preview.degraded.decode_failed",
             DegradeReason::ParserFaulted => "files.preview.degraded.parser_faulted",
             DegradeReason::Unreadable(_) => "files.preview.degraded.unreadable",
+            DegradeReason::UnsupportedPicture => "files.preview.degraded.unsupported_picture",
+            DegradeReason::TimedOut { .. } => "files.preview.degraded.timed_out",
         }
     }
 }
@@ -293,19 +309,25 @@ pub struct PreviewEngine {
 }
 
 impl Default for PreviewEngine {
-    /// Image, then text, then folder. The shipped set.
+    /// Folder, then picture, then text, with no installed thumbnailers.
     fn default() -> Self {
-        Self::new(vec![
-            Box::new(FolderProvider),
-            Box::new(ImageProvider),
-            Box::new(TextProvider),
-        ])
+        Self::with_programs(Vec::new())
     }
 }
 
 impl PreviewEngine {
     pub fn new(providers: Vec<Box<dyn PreviewProvider>>) -> Self {
         Self { providers }
+    }
+
+    /// The shipped set: folder, then picture, then text. `programs` are the
+    /// installed thumbnailers, which decode HEIF, AVIF and camera RAW.
+    pub fn with_programs(programs: Vec<thumbnails::Thumbnailer>) -> Self {
+        Self::new(vec![
+            Box::new(FolderProvider),
+            Box::new(ImageProvider::new(programs)),
+            Box::new(TextProvider),
+        ])
     }
 
     /// An engine with no providers, so every request degrades. Used by tests

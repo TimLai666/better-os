@@ -2,8 +2,8 @@
 //! decided without a window: folio's `PreviewWindow.qml` and the owner's
 //! list (`plans/folio.md:81,97-100`).
 //!
-//! - Images (PNG, JPEG, GIF with its animation, BMP, WebP, SVG through the
-//!   window's image loader).
+//! - Pictures: every kind [`crate::picture::KINDS`] lists, the one list the
+//!   preview pane and the thumbnails use too (ticket 331). GIF animates.
 //! - Markdown, rendered.
 //! - Code and other text, highlighted by a small lexical highlighter here
 //!   (keywords, strings, comments, numbers) for the common languages. The
@@ -79,14 +79,15 @@ pub fn view_kind(path: &Path, mime: Option<&str>) -> ViewKind {
         "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" => {
             return ViewKind::Office;
         }
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" => return ViewKind::Image,
         _ => {}
+    }
+    if crate::picture::kind_of(path, mime).is_some() {
+        return ViewKind::Image;
     }
     if let Some(language) = Language::for_extension(extension, &name) {
         return ViewKind::Code(language);
     }
     match mime.unwrap_or("") {
-        mime if mime.starts_with("image/") => ViewKind::Image,
         mime if mime.starts_with("audio/") => ViewKind::Audio,
         mime if mime.starts_with("video/") => ViewKind::Video,
         "application/pdf" => ViewKind::Pdf,

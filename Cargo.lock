@@ -2283,6 +2283,7 @@ dependencies = [
  "libc",
  "md-5",
  "png 0.18.1",
+ "resvg 0.46.0",
  "ruzstd",
  "tar",
  "tempfile",

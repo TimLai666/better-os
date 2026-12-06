@@ -1,0 +1,70 @@
+# Ticket 331 — Better Files' preview pane shows the picture
+
+**Spec:** `engineering/specs/files-preview-policy.md`, "Preview: pictures"
+**Blocked by:** none
+
+## Why
+
+Owner, on release 0.2.17 (2026-11-22): in Better Files the preview pane
+should show what a photo looks like, and it shows only the file's
+information. The photos are plain JPEG and PNG files (owner, same day).
+
+## Root cause
+
+The pane never drew a picture. `files-preview`'s `ImageProvider` decoded the
+selected JPEG or PNG on the preview worker and handed back its pixels
+(`ImagePreview::rgba`), and the pane's `Preview::Image` branch
+(`crates/files-gui/src/panels.rs:701-710` at `v0.2.17`) printed only
+"JPEG · Dimensions W × H" from it. The pixels were dropped. This has been so
+since the pane was first connected (`3081e8e8`); no format, limit, layout or
+timing was involved, and every picture of every kind showed information
+alone.
+
+Beside it, three lists of "what is a picture" disagreed: the pane's provider
+claimed `bmp gif jpeg jpg png` (`image_provider.rs:35`), the large preview
+window `png jpg jpeg gif bmp webp svg ico` (`viewer.rs:82`), the grid's
+thumbnails four MIME types (`views.rs:129`). No EXIF orientation was read
+anywhere, so a phone photo would have been shown on its side even once drawn,
+and the grid's thumbnails were.
+
+## What to build
+
+- The pane draws the picture at its top, the information under it: scaled to
+  the pane keeping its aspect, no taller than 4/3 of its width, never larger
+  than its own size (an SVG fills), decoded at the pane's width in device
+  pixels (sharp at scale 2), upright by its EXIF orientation.
+- One list (`files_preview::picture::KINDS`) used by the pane, the large
+  preview window and the thumbnails: PNG, JPEG, GIF, BMP, WebP, TIFF, ICO
+  in process with `image`, SVG with `resvg`, HEIF/HEIC, AVIF and camera RAW
+  through the thumbnailer the system installed for the type, out of process.
+- While a picture is read, its place holds a box with "Preparing preview";
+  a picture that cannot be shown says why there; a file that does not answer
+  says "Still reading this file…" after 5 s and gives up in words after 20 s;
+  a worker held in a read that never returns is replaced (at most four).
+- Changing the selection quickly cancels the superseded decode (and ends a
+  running thumbnailer); an animated GIF shows its first frame in the pane and
+  animates in the window.
+- Tests on the GPUI-free model for each kind and each failure, and for the
+  one-list rule. Screenshots of each state, light and dark, English and
+  zh-TW, at scale 1 and 2.
+
+## Done when
+
+- A JPEG or PNG selected by click, by the arrow keys, and with the pane opened
+  before or after the selection shows its picture above its information
+  (`a_selected_jpeg_or_png_is_drawn_in_the_pane_not_only_described`,
+  `the_pane_opened_after_selecting_and_arrowed_through_shows_the_last_picture`).
+- `crates/files-preview/tests/pictures.rs` passes: every kind, orientation, a
+  12-megapixel photo, a 2880 × 1800 screenshot, the failures, the stuck read,
+  and the one-list tests.
+- The screenshots are in `better-os-evidence/preview-pane/`.
+
+## Owner decisions this leaves
+
+- Whether `better-files` should `Recommends:` the thumbnailers that decode
+  HEIF/AVIF (`heif-thumbnailer`) and RAW (`xapp-raw-thumbnailer` on Zorin,
+  or another), or leave them to the distribution as now. Without one the pane
+  says "Preview is not available for this kind of picture".
+- Whether HEIC should ever be decoded in process (HEVC is patent-encumbered
+  and its decoders are C; the language rule and the copyleft review would
+  both need a decision). The out-of-process thumbnailer is what ships.

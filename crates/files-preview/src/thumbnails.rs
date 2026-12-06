@@ -125,9 +125,11 @@ impl ThumbnailCache {
         Lookup::Missing
     }
 
-    /// Makes the thumbnail of an image file at `size`, writing it where the
-    /// standard says, or a fail marker when the file cannot be decoded.
-    /// Returns the thumbnail's path, or `None` when there is none.
+    /// Makes the thumbnail of a picture this build decodes itself
+    /// ([`crate::picture`]'s in-process kinds) at `size`, upright and within
+    /// the preview's limits, writing it where the standard says, or a fail
+    /// marker when the file cannot be decoded. Returns the thumbnail's path,
+    /// or `None` when there is none.
     pub fn make(&self, file: &Path, size: ThumbSize) -> Option<PathBuf> {
         if file.starts_with(&self.root) {
             return None;
@@ -138,10 +140,16 @@ impl ThumbnailCache {
         }
         let mtime = metadata.mtime();
         let uri = file_uri(file);
-        let decoded = image::ImageReader::open(file)
-            .ok()
-            .and_then(|reader| reader.with_guessed_format().ok())
-            .and_then(|reader| reader.decode().ok());
+        let kind = crate::picture::kind_of(file, None).unwrap_or(crate::picture::PictureKind::Png);
+        let decoded = crate::picture::decode(
+            file,
+            kind,
+            size.edge(),
+            &crate::PreviewLimits::default(),
+            &[],
+            &crate::CancelToken::new(),
+        )
+        .ok();
         let Some(decoded) = decoded else {
             let marker = self
                 .root
@@ -152,14 +160,8 @@ impl ThumbnailCache {
             let _ = write_png(&marker, &pixel, &uri, mtime);
             return None;
         };
-        let edge = size.edge();
-        let small = if decoded.width() > edge || decoded.height() > edge {
-            decoded.thumbnail(edge, edge)
-        } else {
-            decoded
-        };
         let path = self.path_for(&uri, size);
-        write_png(&path, &small.to_rgba8(), &uri, mtime).ok()?;
+        write_png(&path, &decoded.image, &uri, mtime).ok()?;
         Some(path)
     }
 }
@@ -388,19 +390,18 @@ impl ThumbnailCache {
         let metadata = fs::metadata(file).ok()?;
         let mtime = metadata.mtime();
         let uri = file_uri(file);
-        // A folder of its own (mode 0700, a name nobody can guess), so no
-        // other user can put a file or a link where the thumbnailer writes.
-        // It goes, with whatever is in it, when this returns.
-        let folder = tempfile::Builder::new()
-            .prefix("better-files-thumb-")
-            .permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
-            .tempdir()
-            .ok()?;
-        let scratch = folder.path().join("thumbnail.png");
-        let words = thumbnailer.command(file, &scratch, size.edge());
-        let ran = run_with_timeout(&words, THUMBNAILER_TIMEOUT);
-        let picture = ran.then(|| image::open(&scratch).ok()).flatten();
-        drop(folder);
+        let picture = run_thumbnailer(thumbnailer, file, size.edge(), THUMBNAILER_TIMEOUT, None)
+            .and_then(|(_folder, png)| {
+                crate::picture::decode(
+                    &png,
+                    crate::picture::PictureKind::Png,
+                    size.edge(),
+                    &crate::PreviewLimits::default(),
+                    &[],
+                    &crate::CancelToken::new(),
+                )
+                .ok()
+            });
         let Some(picture) = picture else {
             let marker = self
                 .root
@@ -410,20 +411,43 @@ impl ThumbnailCache {
             let _ = write_png(&marker, &image::RgbaImage::new(1, 1), &uri, mtime);
             return None;
         };
-        let edge = size.edge();
-        let picture = if picture.width() > edge || picture.height() > edge {
-            picture.thumbnail(edge, edge)
-        } else {
-            picture
-        };
         let path = self.path_for(&uri, size);
-        write_png(&path, &picture.to_rgba8(), &uri, mtime).ok()?;
+        write_png(&path, &picture.image, &uri, mtime).ok()?;
         Some(path)
     }
 }
 
+/// Runs an installed thumbnailer for `file` (its words as a list, never a
+/// shell) into a private folder (mode 0700, a name nobody can guess, so no
+/// other user can put a file or a link where it writes), and stops it, with
+/// everything it started, after `limit` or when `cancel` is set. Returns the
+/// folder, which removes itself when dropped, and the PNG it wrote.
+pub fn run_thumbnailer(
+    thumbnailer: &Thumbnailer,
+    file: &Path,
+    size: u32,
+    limit: std::time::Duration,
+    cancel: Option<&crate::CancelToken>,
+) -> Option<(tempfile::TempDir, PathBuf)> {
+    let folder = tempfile::Builder::new()
+        .prefix("better-files-thumb-")
+        .permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
+        .tempdir()
+        .ok()?;
+    let scratch = folder.path().join("thumbnail.png");
+    let words = thumbnailer.command(file, &scratch, size);
+    if !run_with_timeout(&words, limit, cancel) {
+        return None;
+    }
+    scratch.is_file().then_some((folder, scratch))
+}
+
 /// Runs `words` and waits at most `limit`; true when it exited with success.
-fn run_with_timeout(words: &[String], limit: std::time::Duration) -> bool {
+fn run_with_timeout(
+    words: &[String],
+    limit: std::time::Duration,
+    cancel: Option<&crate::CancelToken>,
+) -> bool {
     let Some((program, arguments)) = words.split_first() else {
         return false;
     };
@@ -443,7 +467,10 @@ fn run_with_timeout(words: &[String], limit: std::time::Duration) -> bool {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() > limit => {
+            Ok(None)
+                if started.elapsed() > limit
+                    || cancel.is_some_and(crate::CancelToken::is_cancelled) =>
+            {
                 crate::viewer::end_group(&mut child);
                 return false;
             }
@@ -624,7 +651,8 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!run_with_timeout(
             &slow.command(&slow_doc, Path::new("/dev/null"), 128),
-            std::time::Duration::from_millis(300)
+            std::time::Duration::from_millis(300),
+            None
         ));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }

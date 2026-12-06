@@ -809,6 +809,15 @@ GUI or dependency compiles when the relevant command was not executed.
   `engineering/specs/files-preview-policy.md` states what each one does and does not buy. A
   real sandbox means a separate process with a seccomp profile, and it is the
   right shape before preview grows beyond image and text.
+- What is a picture is `files_preview::picture::KINDS` and nothing else
+  (ticket 331): the preview pane, the large preview window and the grid's
+  thumbnails all ask it, and `crates/files-preview/tests/pictures.rs` fails
+  on a list of their own. HEIF/HEIC, AVIF and camera RAW are not linked; they
+  are decoded by the thumbnailer the system installed for the type, out of
+  process, and without one the pane says the picture cannot be previewed.
+  Whether `better-files` recommends those thumbnailers is the owner's
+  decision. No real HEIC or RAW file has been through it on this machine;
+  the path is tested with a stand-in thumbnailer.
 - No Better Files performance claim may name Nautilus, COSMIC Files, or Windows
   File Explorer. `cargo bench -p files-gui --bench files_suite` measures Better
   Files against itself on one machine with a warm page cache, and the copy

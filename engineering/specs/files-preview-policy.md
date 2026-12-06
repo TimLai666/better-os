@@ -26,11 +26,91 @@ That is a design with a process-spawn cost per preview and an IPC protocol, and
 it is the right shape once there are more formats than image and text. It is
 recorded here as the follow-up, not implemented.
 
-`image` is compiled with `default-features = false` and exactly four decoders —
-PNG, JPEG, GIF, BMP. Every one of them is already in the workspace lockfile, so
-this narrows the attack surface without adding a package. The formats that are
-absent are absent on purpose: EXR, AVIF, and TIFF are large parsers for formats
-a file manager rarely meets.
+Which decoders are compiled in, and which pictures are decoded by another
+program, is the next section's.
+
+## Preview: pictures (ticket 331)
+
+The preview pane shows a picture as a picture: the picture first, scaled to
+the pane, and the file's information under it. Before ticket 331 the pane
+decoded the picture and then drew only its format and dimensions, so every
+photo, JPEG and PNG included, showed information alone.
+
+**One list of what a picture is.** `files_preview::picture::KINDS` names
+every kind of picture Better Files knows, with its extensions, its MIME
+types, and how it is decoded. The preview pane (`ImageProvider`), the large
+preview window (`viewer::view_kind`), and the thumbnail worker all ask
+`picture::kind_of`; none keeps a list of its own, and a test fails when one
+does. A file is a picture by its extension first and by the type the listing
+resolved second; an `image/*` type that is in no row is a picture this build
+cannot show, and the pane says so.
+
+| Kind | Extensions | Decoded by |
+| --- | --- | --- |
+| PNG, JPEG, GIF, BMP, WebP, TIFF, ICO | the usual ones | `image`, in process |
+| SVG | `svg` | `resvg`, in process |
+| HEIF/HEIC, AVIF, camera RAW (DNG, NEF, CR2, CR3, ARW, ORF, RW2, RAF, PEF, SRW) | the usual ones | the installed thumbnailer for the type, out of process |
+
+`image` is compiled with `default-features = false` and seven decoders: PNG,
+JPEG, GIF, BMP, WebP, TIFF and ICO. All of them were already compiled into
+every Better OS window, because GPUI turns the same features on; naming them
+here adds no package and no code to a shipped binary. EXR, HDR, QOI, PNM, TGA
+and DDS stay off in this crate: they are not photographs. `resvg` 0.46 is the
+SVG renderer GPUI already links (MIT or Apache-2.0); it is given no font
+database and no access to files beside the SVG, so an SVG draws its shapes
+and nothing it would fetch.
+
+HEIF/HEIC, AVIF and camera RAW are not linked. HEIC is HEVC, which is
+patent-encumbered and whose decoders are C libraries (libde265); AVIF's
+decoders are C (dav1d, libaom); RAW needs a raw developer (LibRaw). The
+project's language rule forbids adding C code, and the copyleft review has
+no entry for any of them. Instead the pane runs the thumbnailer the system
+installed for the type (`/usr/share/thumbnailers/*.thumbnailer`, the files
+GNOME and the grid's thumbnails already use: `heif-thumbnailer` from libheif
+for HEIF and AVIF, `xapp-raw-thumbnailer` for RAW on Zorin), with its words
+as a list and never a shell, in a private folder, in a process group of its
+own that is ended after ten seconds or when the selection moves on. Its PNG
+is decoded with the same limits as any other file. Where no thumbnailer for
+the type is installed, the pane says "Preview is not available for this
+kind of picture" above the information. Such a picture's own dimensions are
+not known (the thumbnailer writes a smaller picture) and the pane shows none
+rather than the thumbnail's.
+
+**What the pane draws.** The picture is decoded on the preview worker at the
+size the pane will draw it in device pixels (the pane's width times the
+display's scale, rounded up to a multiple of 256 and at most 2048, so a
+resize redecodes only when it crosses a step), and never larger than the
+picture itself. It is drawn as large as fits the pane's width, and no taller
+than four thirds of that width, keeping its aspect, and never larger than
+its own size in logical pixels: a 64 × 64 icon stays 64 × 64. An SVG has no
+size of its own worth keeping and fills the box. A large photo is decoded at
+full size within the decoder's allocation limit (`max_decode_bytes`, 256 MiB,
+which a 50-megapixel JPEG fits), shrunk at once, and only the shrunk copy is
+kept. The EXIF orientation is applied after shrinking, and the dimensions the
+pane shows are the picture's as it is seen (a portrait photo is 3000 × 4000,
+not 4000 × 3000). An animated GIF shows its first frame in the pane; the large
+preview window animates it. The thumbnails in the grid follow the same
+decoding, orientation included.
+
+**While it is not ready.** A box as wide as the picture will be and three
+quarters as tall, with "Preparing preview", stands where the picture goes from
+the moment the selection lands on a picture. The picture's own shape is not
+known until the worker has read it (the window's thread reads nothing), so
+the information under the box moves once when a picture of another shape
+arrives. A
+picture that cannot be shown keeps that place for one line that says why
+("This file could not be read as its type", "Too large to preview",
+"Preview is not available for this kind of picture"), and the information is
+still under it. The pane is never empty.
+
+**A file that does not answer.** The read happens on the preview worker,
+never on the window's thread. A preview that has not finished after five
+seconds says "Still reading this file…"; after twenty seconds the pane stops
+waiting and says "The file did not answer within 20 seconds", with the
+information. A worker held in a read that does not return (a remote folder
+whose server went away) is left to finish on its own, and the next request
+starts a new worker, at most four of them at once, so one stuck file never
+stops the next picture from showing.
 
 ## Preview: degrade, never blank
 
@@ -46,6 +126,10 @@ empty pane. The reasons are distinct because they need different words:
   lands here rather than being misread.
 - **`ParserFaulted`** — the parser panicked and the boundary caught it.
 - **`Unreadable`** — the file could not be opened at all.
+- **`UnsupportedPicture`** — a picture of a kind this build has no decoder
+  for, or one that needs a thumbnailer the system does not have.
+- **`TimedOut`** — the file did not answer within the deadline (a remote
+  folder whose server went away).
 
 ## Preview: newest wins, and nothing else runs
 
