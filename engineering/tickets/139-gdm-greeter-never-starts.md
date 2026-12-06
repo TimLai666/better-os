@@ -1,6 +1,6 @@
 # Ticket 139 — Sometimes the login screen never appears after a (re)boot
 
-**Blocked by:** the next stuck boot with GDM debug logging on
+**Blocked by:** none (a stuck boot with GDM debug logging on was recorded on 2026-12-06)
 
 ## Why
 
@@ -46,3 +46,34 @@ splash, especially after Restart, once for good (forced power-off).
   released yet.
 - Boot `a7a3f9da`'s last journal line is `PM: suspend entry (s2idle)` with no
   resume after it. The cause is unknown.
+- 2026-12-06 (read only): the first stuck boot with debug logging on,
+  boot `7e17ec82ad474f17a454cfc122c522c2`, evidence in
+  `better-os-evidence/139/` (`boot-1-login-path.txt` and the watch's record).
+  GDM logged `GdmManager: GDM starting to manage displays` at 6.96 s and
+  nothing after it. At 31.98 s `gnome-remote-desktop` timed out asking
+  `org.gnome.DisplayManager` for its objects, so GDM's main loop was blocked.
+  The watch (ticket 140) found no login screen at 37.5 s and stopped GDM;
+  GDM ignored SIGTERM until systemd's 90 s stop timeout, and systemd then
+  killed `gdm3` **and a `plymouth` process in GDM's cgroup (pid 1547)**.
+  `plymouth-quit.service` then timed out as well (127.7 s to 147.9 s). The
+  watch recorded `still_missing`.
+- In the good boot right after it (boot `d1275ae1`), GDM also logs nothing
+  for 3.9 s after "starting to manage displays", and its next line
+  (`enumerating seats from logind`, 10.861 s) comes 1 ms after systemd
+  receives `SIGRTMIN+21` from plymouthd (10.860 s), the signal plymouthd
+  sends when it stops showing the splash. The stuck boot has no
+  `SIGRTMIN+21` at all. So GDM waits for a `plymouth` command it ran, and in
+  the stuck boot plymouthd never answered it. Root cause therefore sits in
+  plymouthd giving the screen up (seat0 `CanGraphical` was true and `card1`
+  was present, as in good boots); why plymouthd hangs is not known yet. That
+  GDM's wait is a synchronous child is read from the journal timing and the
+  killed `plymouth` child, not from GDM's source.
+- Consequence for the watch: restarting GDM cannot help while plymouthd is
+  stuck (the new GDM asks the same plymouthd), and GDM takes 90 s to die.
+  The recovery to build is: when the login screen is missing and a
+  `plymouth` client in the display manager's cgroup has been waiting, end
+  plymouthd (SIGKILL, it ignores a quit it cannot serve) so GDM's command
+  returns and GDM goes on by itself; only then, if the login screen is still
+  missing, restart GDM with a short kill timeout. Ticket 267's login
+  supervisor runs plymouth itself and must not wait on it without a
+  deadline either.
