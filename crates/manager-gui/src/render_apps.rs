@@ -712,7 +712,10 @@ impl ManagerApp {
             && component.state != ComponentStatus::Incompatible;
         let mut actions: Vec<(DesiredOperation, &'static str, Picture)> = Vec::new();
         if plannable && installed {
-            if component.enabled {
+            if component.remove_to_turn_off {
+                // Installed or removed (ADR 0048): no Disable, and the
+                // reason is said below the actions.
+            } else if component.enabled {
                 actions.push((DesiredOperation::Disable, c.disable, Picture::Disable));
             } else {
                 actions.push((DesiredOperation::Enable, c.enable, Picture::Enable));
@@ -764,6 +767,17 @@ impl ManagerApp {
                 SettingsCard::new("cannot-remove-self", c.remove)
                     .icon(Picture::Delete)
                     .description(c.cannot_remove_self)
+                    .disabled(true),
+            ));
+        }
+        // A component that is either installed or removed says why there is
+        // no Disable, rather than leaving the action out silently.
+        if installed && component.remove_to_turn_off {
+            rows.push(Row::new(
+                gap,
+                SettingsCard::new("remove-to-turn-off", c.disable)
+                    .icon(Picture::Disable)
+                    .description(c.remove_to_turn_off)
                     .disabled(true),
             ));
         }

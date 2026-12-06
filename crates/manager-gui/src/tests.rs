@@ -534,6 +534,30 @@ mod component_page {
     }
 
     #[test]
+    fn the_boot_splash_is_removed_not_disabled_and_the_page_says_why() {
+        let (manager, mut state) = demo_manager();
+        let id = ComponentId::new("better-boot-splash").unwrap();
+        state.set_installed(id.clone(), "0.2.17", true);
+
+        assert!(matches!(
+            manager.plan(&state, &id, DesiredOperation::Disable),
+            Err(manager_core::ManagerError::RemoveToTurnOff(_))
+        ));
+        assert!(manager.plan(&state, &id, DesiredOperation::Remove).is_ok());
+        let manifest = manager
+            .manifests()
+            .find(|manifest| manifest.id == id)
+            .expect("the catalog carries the boot splash");
+        assert!(manifest.remove_to_turn_off);
+        let (en, zh) = (copy(Locale::EnUs), copy(Locale::ZhTw));
+        assert!(en.remove_to_turn_off.contains("Remove"));
+        assert_ne!(en.remove_to_turn_off, zh.remove_to_turn_off);
+        let source = include_str!("render_apps.rs");
+        assert!(source.contains("if component.remove_to_turn_off {"));
+        assert!(source.contains(".description(c.remove_to_turn_off)"));
+    }
+
+    #[test]
     fn every_string_this_page_added_exists_in_both_locales_and_is_translated() {
         for locale in [Locale::EnUs, Locale::ZhTw] {
             let c = copy(locale);

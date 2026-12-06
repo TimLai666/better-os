@@ -1368,6 +1368,7 @@ mod tests {
             "better-touchpad",
             "better-awake",
             "better-storage",
+            "better-boot-splash",
         ] {
             let id = ComponentId::new(component).expect("id must be valid");
             let manifest = catalog

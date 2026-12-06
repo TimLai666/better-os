@@ -186,6 +186,15 @@ The login screen and the lock screen (`design/login-screen-spec.md`) are full-sc
 - **The clock's display sizes.** The clock group is this screen's one exception to "Nothing is larger than Title": the weekday at 120/120 weight 600 over the time at 56/64 weight 300 with tabular figures, and 88 over 44 below 1100 logical pixels of width. The period (18/24) and the date (20/28) are display text too. Nothing else on these screens is larger than Title; the person's name in the card is Title.
 - **White over a scrim, in both appearances.** The clock group's text is white whatever the appearance, with a 0 2 24 shadow at 25% black, over a gradient scrim from 45% black at the bottom start corner to clear at the middle, so it reads on any picture. The period is 75% white, the divider 35%, the date 90%. The card follows the appearance like any flyout: the flyout fill at 88% over a blurred copy of the picture, the 8px radius of what floats.
 
+## Boot splash
+
+The boot splash (`design/boot-splash/decisions.md`, `engineering/specs/boot-splash.md`) is drawn by plymouth before any window exists, so it follows its own rules, decided after the owner turned a glossy first version down as dated (2026-12-06):
+
+- **One flat mark, white and at most one accent** (`#60cdff`), on one flat near-black (`#0b0e14`); no tile, gradient, gloss, glow, bevel, shadow, or light sweep.
+- **The motion is the mark itself**, eased, once every two seconds: in Steps, the direction the owner chose, an accent dot jumps up a two-step staircase and rests on top. Never a separate spinner.
+- **The wordmark "Better OS" is drawn as strokes**, a monoline grotesk with square-cut ends (`packaging/boot-splash/art/wordmark.svg`), so no font ships.
+- **The password field has no card and no padlock**: a quiet outlined field on the mark's centre line, white dots. Text is plymouth's own, white.
+
 ## Components
 
 - **Buttons.** One accent button per surface, for the action the person came to do. Everything else is a standard button with the control fill and stroke. Text is a verb.

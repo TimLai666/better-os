@@ -75,6 +75,7 @@ members = [
     "crates/screenshot-core",
     "crates/screenshot-capture",
     "crates/screenshot-gui",
+    "crates/boot-splash-art",
     "crates/session-launcher",
 ]
 

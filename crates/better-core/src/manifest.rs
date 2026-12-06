@@ -125,6 +125,13 @@ pub struct ComponentManifest {
     /// right reading for every component that does not touch hardware.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware_support: Option<HardwareSupport>,
+    /// True for a component that is either installed or removed: turning it
+    /// off would need the root privilege only its package's own scripts have
+    /// (the boot splash, ADR 0048), so Better Manager offers Remove and no
+    /// Turn off. A manager from before this field ignores it, as it ignores
+    /// every unknown top-level key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove_to_turn_off: bool,
 }
 
 /// Where a hardware-facing component's promises hold.
@@ -913,5 +920,24 @@ mod tests {
         .unwrap();
         let text = serde_yaml::to_string(&manifest).unwrap();
         assert_eq!(ComponentManifest::parse_yaml(&text).unwrap(), manifest);
+    }
+
+    #[test]
+    fn remove_to_turn_off_defaults_to_false_and_round_trips() {
+        let plain = ComponentManifest::parse_yaml(&yaml("better-monitor", None, None)).unwrap();
+        assert!(!plain.remove_to_turn_off);
+        assert!(
+            !serde_yaml::to_string(&plain)
+                .unwrap()
+                .contains("remove_to_turn_off")
+        );
+        let marked = ComponentManifest::parse_yaml(&format!(
+            "{}remove_to_turn_off: true\n",
+            yaml("better-monitor", None, None)
+        ))
+        .unwrap();
+        assert!(marked.remove_to_turn_off);
+        let text = serde_yaml::to_string(&marked).unwrap();
+        assert_eq!(ComponentManifest::parse_yaml(&text).unwrap(), marked);
     }
 }

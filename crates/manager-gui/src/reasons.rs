@@ -130,6 +130,11 @@ pub(crate) const REASONS: &[(&str, &str, &str)] = &[
         "沒有較新的版本（{detail}）。",
     ),
     (
+        "manager.error.remove_to_turn_off",
+        "This component is either installed or removed; remove it to turn it off ({detail}).",
+        "這個元件只有安裝和移除兩種狀態，要關閉請移除它（{detail}）。",
+    ),
+    (
         "manager.error.required_by",
         "Another component needs this one ({detail}).",
         "有其他元件需要這個元件（{detail}）。",

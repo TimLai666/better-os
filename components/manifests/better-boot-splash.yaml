@@ -1,0 +1,75 @@
+schema_version: 2
+id: better-boot-splash
+display_name: Better OS Boot Splash
+# A replacement: the package takes the default.plymouth alternative over from
+# the distribution's splash and gives it back on removal (ADR 0048).
+# `replaces` names that alternative rather than a theme, because the theme it
+# outranks differs between Zorin OS and Ubuntu; the spec lists them.
+component_type: replacement
+version: 0.2.17
+summary: The Better OS mark, drawn as the machine starts, restarts, and shuts down.
+# The icon set is closed and has no splash mark; generic is the value a
+# component without a dedicated icon takes.
+icon: generic
+# Installed or removed, never disabled: making it stop showing needs root,
+# which only the package's own scripts have (ADR 0048). Better Manager
+# offers Remove and says why there is no Disable.
+remove_to_turn_off: true
+replaces:
+  - default.plymouth
+# The splash is read from the initramfs, so it shows at the next boot.
+restart: reboot
+targets:
+  distributions: [zorin, ubuntu]
+  releases: [22.04, 24.04]
+  architectures: [amd64, arm64]
+# Placeholder checksums until a release publishes better-boot-splash. ADR 0002
+# records the checksum of a *published* release asset, and no release carries
+# it yet. The real values are written back once the release is public and
+# every asset has been re-downloaded and verified.
+artifacts:
+  - release: "22.04"
+    architecture: amd64
+    url: https://github.com/TimLai666/better-os/releases/download/v0.2.17/better-boot-splash_0.2.17_ubuntu-22.04_amd64.deb
+    sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    release_asset: better-boot-splash_0.2.17_ubuntu-22.04_amd64.deb
+  - release: "22.04"
+    architecture: arm64
+    url: https://github.com/TimLai666/better-os/releases/download/v0.2.17/better-boot-splash_0.2.17_ubuntu-22.04_arm64.deb
+    sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    release_asset: better-boot-splash_0.2.17_ubuntu-22.04_arm64.deb
+  - release: "24.04"
+    architecture: amd64
+    url: https://github.com/TimLai666/better-os/releases/download/v0.2.17/better-boot-splash_0.2.17_ubuntu-24.04_amd64.deb
+    sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    release_asset: better-boot-splash_0.2.17_ubuntu-24.04_amd64.deb
+  - release: "24.04"
+    architecture: arm64
+    url: https://github.com/TimLai666/better-os/releases/download/v0.2.17/better-boot-splash_0.2.17_ubuntu-24.04_arm64.deb
+    sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    release_asset: better-boot-splash_0.2.17_ubuntu-24.04_arm64.deb
+lifecycle:
+  install: plan-local-apt-install
+  enable: plan-enable
+  disable: plan-disable
+  remove: plan-remove
+  rollback: plan-rollback
+# Declarations, as in every manifest. What the manager checks is dpkg's own
+# file list for the package; the container check in
+# packaging/boot-splash/container/check.sh is where the alternative and the
+# initramfs are read.
+health_checks:
+  - boot-splash-theme-files
+  - boot-splash-selected-alternative
+  - boot-splash-in-every-initramfs
+permissions:
+  - name: package-maintainer-scripts
+    reason: its install and removal register and remove one candidate of the default.plymouth alternative, as every plymouth theme package does
+  - name: initramfs-rebuild
+    reason: rebuilds the initramfs of every installed kernel when the splash it carries changes, in a transient system unit so the kernel modules are included
+paths:
+  - /usr/share/plymouth/themes/better-os
+release_notes:
+  - A Better OS splash at boot, shutdown, and restart, with the disk password prompt and update progress in the same look.
+  - It has no end animation in any mode, so it never holds the login screen back (ticket 139).
+  - Removing it gives the splash back to the theme that was chosen before, and rebuilds every initramfs.

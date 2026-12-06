@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 /// built from. The file name is also the identity check: a document served as
 /// `better-monitor.yaml` that declares another component is refused, so one
 /// replaced file cannot introduce a component under a name nobody asked for.
-const BUILT_IN: [(&str, &str); 8] = [
+const BUILT_IN: [(&str, &str); 9] = [
     (
         "better-manager.yaml",
         include_str!("../../../components/manifests/better-manager.yaml"),
@@ -60,6 +60,10 @@ const BUILT_IN: [(&str, &str); 8] = [
     (
         "better-storage.yaml",
         include_str!("../../../components/manifests/better-storage.yaml"),
+    ),
+    (
+        "better-boot-splash.yaml",
+        include_str!("../../../components/manifests/better-boot-splash.yaml"),
     ),
 ];
 
