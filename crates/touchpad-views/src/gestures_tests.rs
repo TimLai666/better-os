@@ -472,9 +472,20 @@ fn an_action_no_adapter_can_perform_is_shown_as_unavailable_rather_than_as_worki
         .find(|row| row.id.as_str() == "app-zoom")
         .unwrap();
     assert!(!row.supported);
+    // A reason the sentence table does not know reads as the generic sentence
+    // in the window's language, never as the adapter's English (ticket 131).
     assert_eq!(
         row.support_detail.as_deref(),
-        Some("no adapter in this build reaches an application's own gestures")
+        Some("Nothing on this desktop can do this yet.")
+    );
+    let row = screen
+        .rows(copy(Locale::ZhTw))
+        .into_iter()
+        .find(|row| row.id.as_str() == "app-zoom")
+        .unwrap();
+    assert_eq!(
+        row.support_detail.as_deref(),
+        Some("這個桌面目前還沒有辦法做到這個動作。")
     );
 }
 
@@ -1558,12 +1569,31 @@ fn a_shell_adapter_performs_the_desktop_actions_and_says_which_one_it_cannot() {
         .find(|row| row.id.as_str() == "current-app-windows")
         .unwrap();
     assert!(!windows.supported);
-    assert!(
-        windows
-            .support_detail
-            .as_ref()
-            .unwrap()
-            .contains("window picker")
+    // In the person's words, in each language, and never the adapter's own
+    // English detail (ticket 131: the owner's Touchpad page showed it raw).
+    assert_eq!(
+        windows.support_detail.as_deref(),
+        Some(
+            "GNOME 46 can't show only the current app's windows; its window overview \
+             always shows every window."
+        )
+    );
+    let zh_rows = screen.rows(copy(Locale::ZhTw));
+    for row in zh_rows.iter().filter(|row| !row.supported) {
+        let shown = row.support_detail.as_deref().unwrap_or_default();
+        assert!(!shown.is_empty(), "{}", row.id);
+        assert!(
+            !shown.contains("adapter") && !shown.contains("window picker"),
+            "{}: {shown}",
+            row.id
+        );
+    }
+    assert_eq!(
+        zh_rows
+            .iter()
+            .find(|row| row.id.as_str() == "current-app-windows")
+            .and_then(|row| row.support_detail.as_deref()),
+        Some("GNOME 46 沒辦法只列出目前這個 App 的視窗，它的視窗概覽一律列出所有視窗。")
     );
     // And nothing animates, because the shell exposes no way to drive its own
     // transition from outside.

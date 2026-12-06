@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::navigation::{NavItem, NavigationView};
+use super::scrollbar::{Extent, OUTLINE, STRIP, WIDE_INSET, Width, thumb};
 use super::window_frame::{
     FrameLook, corner_clip, corner_depth, corner_scrollbar, cut, float_at, outline_visible,
     set_window_shape,
@@ -21,27 +22,29 @@ use crate::system_frame::{
     CornerRadii, DesktopSettings, Rect, Tiled, WindowShape, WindowState, fallback_look,
 };
 
-const W: f32 = 480.0;
-const H: f32 = 360.0;
+pub(super) const W: f32 = 480.0;
+pub(super) const H: f32 = 360.0;
 const R: f32 = 15.0;
 
-fn shape() -> WindowShape {
+pub(super) fn shape() -> WindowShape {
     WindowShape::new(Rect::new(0.0, 0.0, W, H), CornerRadii::uniform(R))
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Overlay,
     Nav,
+    /// The same pane in its icon-only width.
+    CompactNav,
     Diff,
     Scrollbar,
 }
 
-struct Harness {
+pub(super) struct Harness {
     kind: Kind,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     list: UniformListScrollHandle,
-    clicked: Vec<usize>,
+    pub(super) clicked: Vec<usize>,
 }
 
 impl Render for Harness {
@@ -72,7 +75,7 @@ impl Render for Harness {
                 ))
                 .into_any_element(),
             // A pane with no footer, so its list reaches the bottom corner.
-            Kind::Nav => {
+            Kind::Nav | Kind::CompactNav => {
                 let this = cx.entity().downgrade();
                 let entries = (0..40)
                     .map(|i| {
@@ -80,6 +83,7 @@ impl Render for Harness {
                     })
                     .collect();
                 NavigationView::new("nav", entries, None)
+                    .compact(matches!(self.kind, Kind::CompactNav))
                     .on_select(move |index, _, cx| {
                         let _ = this.update(cx, |h, cx| {
                             h.clicked.push(index);
@@ -131,7 +135,10 @@ impl Render for Harness {
     }
 }
 
-fn harness(cx: &mut TestAppContext, kind: Kind) -> (Entity<Harness>, &mut VisualTestContext) {
+pub(super) fn harness(
+    cx: &mut TestAppContext,
+    kind: Kind,
+) -> (Entity<Harness>, &mut VisualTestContext) {
     cx.update(gpui_component::init);
     let (view, cx) = cx.add_window_view(move |_, _| Harness {
         kind,
@@ -236,8 +243,76 @@ fn a_corner_scrollbar_ends_above_the_curve(cx: &mut TestAppContext) {
     let bar = cx
         .debug_bounds("corner-scrollbar")
         .expect("the scrollbar is drawn");
-    assert_eq!(f32::from(bar.bottom()), H - shape().corner_depth(4.0, 1.0));
+    assert_eq!(f32::from(bar.bottom()), H - shape().corner_depth(3.0, 1.0));
     assert_eq!(f32::from(bar.right()), W);
+    assert_eq!(f32::from(bar.size.width), STRIP);
+}
+
+/// Ticket 332: the pane's scrollbar takes a strip wide enough for its whole
+/// thumb, at the pane's own trailing edge, so nothing cuts it. It used to be
+/// gpui-component's 16px scrollbar in an 8px box, which drew the outer half
+/// of an 8px thumb.
+#[gpui::test]
+fn the_pane_scrollbar_strip_holds_the_whole_thumb_inside_the_pane(cx: &mut TestAppContext) {
+    let (_view, cx) = harness(cx, Kind::Nav);
+    let strip = cx
+        .debug_bounds("nav-scrollbar")
+        .expect("the pane's scrollbar is drawn");
+    let pane = f32::from(super::size::LIST_PANE_WIDTH);
+    assert_eq!(f32::from(strip.right()), pane, "{strip:?}");
+    assert_eq!(f32::from(strip.size.width), STRIP, "{strip:?}");
+    // The list scrolls, so there is a thumb, and both its states lie inside
+    // the strip and the pane with GTK's gap.
+    let first = cx.debug_bounds("nav-item-0").expect("a row is drawn");
+    let extent = Extent {
+        viewport: H - f32::from(strip.top()),
+        content: 40.0 * f32::from(first.size.height),
+        scrolled: 0.0,
+    };
+    for width in [Width::Thin, Width::Wide] {
+        let bar = thumb(strip, extent, width, 1.0).expect("the pane overflows");
+        assert!(bar.left() > strip.left() && f32::from(bar.right()) <= pane - width.inset());
+        // At rest it keeps clear of the rows: a row's highlight is inset
+        // its 4px (`RowInset::NAVIGATION`) in a hit area that ends at the
+        // list's 4px padding, 8px before the edge.
+        if width == Width::Thin {
+            let highlight = f32::from(first.right()) - super::hit_area::RowInset::NAVIGATION.x;
+            assert_eq!(highlight, pane - 8.0, "{first:?}");
+            assert!(
+                f32::from(bar.left()) - OUTLINE >= highlight,
+                "{bar:?} {first:?}"
+            );
+        }
+    }
+    // Its track ends above the window's rounded corner, as the rows do.
+    let depth = shape().corner_depth(4.0, 1.0);
+    assert!(f32::from(strip.bottom()) <= H - depth, "{strip:?}");
+}
+
+/// A press on the scrollbar's track moves the list and goes no further: the
+/// row under it is not selected.
+#[gpui::test]
+fn a_press_on_the_pane_scrollbar_scrolls_and_selects_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = harness(cx, Kind::Nav);
+    let strip = cx
+        .debug_bounds("nav-scrollbar")
+        .expect("the pane's scrollbar is drawn");
+    let before = cx.debug_bounds("nav-item-0").expect("a row is drawn");
+    // Near the bottom of the track, in the widened thumb's column.
+    let at = point(
+        strip.right() - px(WIDE_INSET + 2.0),
+        strip.bottom() - px(20.0),
+    );
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("nav-item-0");
+    assert!(
+        after.is_none_or(|row| row.top() < before.top()),
+        "the list moved: {before:?} {after:?}"
+    );
+    assert!(view.read_with(cx, |h, _| h.clicked.is_empty()));
 }
 
 #[test]

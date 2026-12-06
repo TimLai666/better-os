@@ -275,7 +275,11 @@ impl GestureRecognizer {
                 // The release value decides, not the peak. Reversing the
                 // gesture before letting go is how Issue #2 says an opening is
                 // cancelled, so a gesture that went far and came back must not
-                // commit.
+                // commit. This launcher gesture is a pinch, and
+                // `touchpad-gestures` decides a pinch the same way: its speed
+                // rule (ticket 131, GNOME 46's) is for swipes only, because
+                // GNOME has it only in its swipe tracker. A quick, tiny pinch
+                // therefore opens nothing.
                 let reached = sample.progress;
                 self.peak = None;
                 let threshold = match sample.direction {
@@ -362,6 +366,33 @@ mod tests {
             ),
             GestureOutcome::Cancelled,
             "a gesture that went far and came back must not commit"
+        );
+    }
+
+    /// Ticket 131 review: a quick, tiny pinch released almost at once is an
+    /// accident, not an opening. Distance decides a pinch, here as in
+    /// `touchpad-gestures`; nothing is committed on speed.
+    #[test]
+    fn a_quick_tiny_pinch_opens_nothing() {
+        let mut recognizer = GestureRecognizer::default();
+        let start = Instant::now();
+        recognizer.observe(
+            sample(GesturePhase::Begin, 0.0),
+            OverlayVisibility::Hidden,
+            start,
+        );
+        recognizer.observe(
+            sample(GesturePhase::Update, 0.02),
+            OverlayVisibility::Hidden,
+            start + Duration::from_millis(4),
+        );
+        assert_eq!(
+            recognizer.observe(
+                sample(GesturePhase::End, 0.02),
+                OverlayVisibility::Hidden,
+                start + Duration::from_millis(5)
+            ),
+            GestureOutcome::Cancelled
         );
     }
 

@@ -212,7 +212,12 @@ export default class TouchpadAdapterExtension extends Extension {
         const phase = wirePhase(event.get_gesture_phase());
         if (phase === null)
             return;
-        const [dx, dy] = event.get_gesture_motion_delta();
+        // Unaccelerated, as GNOME's own swipeTracker.js reads it: the same
+        // finger travel is the same number at any speed. The accelerated
+        // figure made a slow, deliberate swipe far shorter than a fast one, and
+        // the owner's slow swipes fell short (ticket 131). Which figure to
+        // copy is the only choice here; what it means is decided in Rust.
+        const [dx, dy] = event.get_gesture_motion_delta_unaccelerated();
         this._exported.emit_signal('SwipeGesture', new GLib.Variant('(uuddts)', [
             phase,
             event.get_touchpad_gesture_finger_count(),
