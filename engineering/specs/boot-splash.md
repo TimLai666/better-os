@@ -124,26 +124,60 @@ method. The package's maintainer scripts (`packaging/maintainer/boot-splash.sh`)
 
 - **Install and upgrade** register `/usr/share/plymouth/themes/better-os/better-os.plymouth`
   as a `default.plymouth` candidate at priority 300 with the
-  `default.plymouth.grub` slave (`better-os.grub`, black, as Zorin's), and,
-  when it is then the selected theme, rebuild the initramfs of every kernel
-  (`update-initramfs -u -k all`).
+  `default.plymouth.grub` slave (`better-os.grub`, black, as Zorin's), and
+  rebuild the initramfs of every kernel (`update-initramfs -u -k all`) only
+  when what it carries changes: when configuring makes this theme the
+  selected one, or when it stays selected and its files changed. A checksum
+  of the theme directory, written to `/var/lib/better-os/boot-splash.sha256`
+  after each rebuild that carried the theme, tells the two apart, so an
+  upgrade that changes no theme file rebuilds nothing.
 - **Removal** takes the candidate out; update-alternatives goes back to the
   best remaining one in automatic mode (Zorin OS: `zorin-logo` at 200, or a
   hand-made `zorin-logo-noend` at 210; Ubuntu: `bgrt` at 110), and, when the
-  Better OS theme had been the selected one, every initramfs is rebuilt.
+  Better OS theme had been the selected one, every initramfs is rebuilt. The
+  checksum goes with it, and purge deletes it too.
 - **A choice made by hand** (`update-alternatives --set` or `--config`,
   manual mode) is never changed, and nothing is rebuilt for it. Removing the
   Better OS theme while it is the manual choice returns the alternative to
   automatic mode.
-- **The rebuild runs in a transient system unit** when systemd runs and
-  this is not a chroot, so it is outside the daemon's
-  `ProtectKernelModules=yes` and the initramfs keeps its modules. A failed
-  rebuild fails the script; a failed removal is undone by `postinst
-  abort-remove`, which registers the theme again and rebuilds.
+- **A failed rebuild** (decided 2026-12-06 under the one-action-undo rule)
+  fails an install (`postinst configure`), so Better Manager rolls the
+  install back. On removal and on dpkg's abort paths it is a warning that
+  names the command to run (`sudo update-initramfs -u -k all`), and the
+  removal finishes: `update-initramfs` writes the new image beside the old
+  one and renames it only when it is complete (`generate_initramfs` in
+  `/usr/sbin/update-initramfs`), so the old initramfs stays in place and
+  boots (initramfs-tools 0.142ubuntu25.8, lines 142-151),
+  while a removal that failed would leave the
+  package half-configured and impossible to remove or roll back.
+- **The rebuild runs in a transient system unit** named
+  `better-boot-splash-initramfs.service`, when systemd runs and this is not
+  a chroot, so it is outside the daemon's `ProtectKernelModules=yes` and the
+  initramfs keeps its modules. The fixed name means two never run at once:
+  while one runs, the script waits for it (up to 15 minutes) and then starts
+  its own. If dpkg is killed while the unit runs, the unit runs to the end on
+  its own (it belongs to PID 1), is unloaded, and `dpkg --configure -a`
+  runs the script again. In a chroot or a container without systemd the
+  rebuild runs in place.
 - GRUB's own configuration is not regenerated: the slave file is the black
   background Zorin's theme also names, and it reaches GRUB at the next
   `update-grub` the system runs.
 
+**Open (P1, the owner decides):** this package's own rebuild runs outside
+the daemon's sandbox, but other packages' do not. When Better Manager
+installs it on a machine without plymouth, apt installs plymouth (and
+whatever else is missing) from inside `better-manager-daemon.service`;
+plymouth's postinst runs `update-initramfs -u -k all` and initramfs-tools'
+trigger runs `update-initramfs -u` there, where `/usr/lib/modules` is
+hidden, and either can leave an initramfs without kernel modules.
+`packaging/boot-splash/container/check-fresh.sh` reproduces that install and
+counts the modules in every initramfs (CI only). Two related findings wait
+with it: `two-step.so` is shipped by `plymouth-theme-spinner` on 22.04 and
+24.04, not by `plymouth`, so without it the initramfs hook skips the theme
+and the boot falls back to text; the package should depend on it and its
+health check should fail without the module file, but adding the dependency
+brings another rebuild inside the daemon's sandbox, so both changes wait for
+the P1 decision.
 
 **Installed or removed, never disabled** (decided 2026-12-06, ADR 0048).
 Making the splash stop showing means switching the alternative and
@@ -179,11 +213,15 @@ also carries the field.
   locales.
 - `packaging/tests/boot-splash.test.sh`: the maintainer scripts against the
   real update-alternatives on a scratch root: a fresh install outranks 200
-  and 210 and rebuilds once in a transient unit; an upgrade rebuilds; removal
-  gives the 210 theme back and rebuilds; a manual choice survives install
-  and removal with no rebuild; without systemd or in a chroot the rebuild
-  runs in place; a failed rebuild fails postinst and prerm, and abort-remove
-  restores; with no update-initramfs it registers and says so.
+  and 210 and rebuilds once in the named transient unit and records the
+  checksum; an upgrade with the same theme rebuilds nothing and one that
+  changed it rebuilds once; removal gives the 210 theme back, rebuilds and
+  forgets the checksum; a manual choice survives install and removal with no
+  rebuild; without systemd or in a chroot the rebuild runs in place; a failed
+  rebuild fails an install but only warns on removal and on abort-remove;
+  a rebuild already running is waited for, and one that never ends fails an
+  install and warns on removal; purge removes the checksum; with no
+  update-initramfs it registers and says so.
 - `packaging/verify-deb.sh`: the package holds only the theme file (the
   default direction's, byte for byte), the grub file, the five stills, the
   60 frames the watermark's size, and the notices; the background is one
@@ -195,7 +233,12 @@ also carries the field.
   every initramfs then boots the Better OS theme with no end animation and
   keeps its modules, removal restores the stand-in at 210 and each
   initramfs's exact theme listing, and a manual choice survives with no
-  rebuild.
+  rebuild; an unchanged reinstall rebuilds nothing; removing a hand-chosen
+  Better OS theme falls back to the stand-in automatically; a removal whose
+  rebuild fails still removes the package, warns, and leaves the previous
+  initramfs intact. `check-fresh.sh`, on an image without plymouth, installs
+  through the same sandbox and reports whether any initramfs was left
+  without kernel modules (the open P1; reported, not enforced).
 - Rendered by the real plymouthd 24.004.60 with its X11 renderer
   (`plymouth-x11` from Ubuntu's archive, never installed: bound into a
   bubblewrap sandbox in a Xephyr inside a headless sway) at scale 1

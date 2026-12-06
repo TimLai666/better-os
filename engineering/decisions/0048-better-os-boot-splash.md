@@ -5,7 +5,7 @@
 Proposed on 2026-12-06 (ticket 325), after the owner asked for a Better OS
 boot splash that is good looking and animated. The direction is decided
 (the owner chose Steps on 2026-12-06: 「Steps」); the record itself waits for
-the owner on the one decision at the end. ADR 0044's login path and ADR 0033's login
+the owner on the two decisions at the end. ADR 0044's login path and ADR 0033's login
 screen watch are unchanged.
 
 ## Context
@@ -59,15 +59,23 @@ drivers.
    automatic mode, which is what `update-alternatives --remove` does.
 3. **Every initramfs, only when it changes.** The initramfs of every
    installed kernel is rebuilt (`update-initramfs -u -k all`, as plymouth's
-   own postinst does) after an install or upgrade that leaves this theme
-   selected, and after a removal that took the selected theme away; never
-   when the person's manual choice means nothing they boot changes. A failed
-   rebuild fails the maintainer script, and a failed removal is undone by
-   `postinst abort-remove`.
+   own postinst does) when configuring makes this theme the selected one,
+   when it stays selected and its files changed (a checksum of the theme
+   directory, kept in `/var/lib/better-os/boot-splash.sha256`, tells), and
+   after a removal that took the selected theme away; never when the
+   person's manual choice means nothing they boot changes. A failed
+   rebuild fails an install, so it is rolled back; on removal and on
+   dpkg's abort paths it is a warning naming the command to run, and the
+   removal finishes, because `update-initramfs` replaces an image only once
+   the new one is complete, so the old one still boots, while a removal
+   that cannot finish leaves a package nobody can remove or roll back
+   (decided 2026-12-06 under the one-action-undo rule).
 4. **The rebuild runs outside the daemon's sandbox.** When systemd is
    running and this is not a chroot, the rebuild runs as a transient system
-   unit (`systemd-run --wait --pipe`), which is PID 1's child and sees the
-   whole file system; otherwise (a container without systemd, a chroot) it
+   unit (`systemd-run --wait --pipe`), always named
+   `better-boot-splash-initramfs`, so two never run at once (a second waits
+   for the first); it is PID 1's child, sees the whole file system, and
+   finishes even if dpkg is killed; otherwise (a container without systemd, a chroot) it
    runs in place. This is a maintainer script choice, not a daemon change:
    `better-manager-daemon` gains no method, no polkit action, and no
    property, and any root maintainer script could already start a unit.
@@ -127,6 +135,17 @@ drivers.
 
 1. Accept this record: its own component, priority 300, the rebuild in a
    transient unit.
+2. Rebuilds other packages run inside the daemon's sandbox (open,
+   2026-12-06). When Better Manager installs this package on a machine
+   without plymouth, apt installs plymouth inside
+   `better-manager-daemon.service`, and plymouth's postinst and
+   initramfs-tools' trigger run `update-initramfs` there, where
+   `ProtectKernelModules=yes` hides `/usr/lib/modules`; an initramfs can be
+   left without kernel modules. `packaging/boot-splash/container/check-fresh.sh`
+   reproduces that install in CI. Adding `plymouth-theme-spinner` to Depends
+   (it, not `plymouth`, ships `two-step.so` on 22.04 and 24.04) has the same
+   effect, so it waits for this decision too. The daemon's unit is not
+   changed here.
 
 The direction was the second decision; the owner answered it on 2026-12-06
 with 「Steps」, after turning the first version's glossy tile and ring down

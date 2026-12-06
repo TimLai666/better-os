@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015 # checks read "test && pass || fail"
 # The boot splash's end-to-end check (ADR 0048), inside the disposable
 # container packaging/boot-splash/container/run.sh starts: systemd as PID 1, a
 # real dpkg, apt, update-alternatives, plymouth, initramfs-tools, and a kernel.
@@ -116,6 +117,21 @@ for kernel in "${KERNELS[@]}"; do
         pass "every mode in the initramfs of $kernel has UseEndAnimation=false" ||
         fail "the theme in the initramfs of $kernel has an end animation"
 done
+[[ -s /var/lib/better-os/boot-splash.sha256 ]] && pass 'the install records what the initramfs carries' ||
+    fail 'no checksum stamp after the install'
+
+# Installing the same package again (an upgrade that changes no theme file)
+# rebuilds nothing.
+snapshot installed
+sleep 1
+as_daemon apt-get install -y --reinstall --no-download "$DEB" >"$WORK/reinstall.log" 2>&1 &&
+    pass 'apt reinstalls the package' || { cat "$WORK/reinstall.log" >&2; fail 'the reinstall failed'; }
+for kernel in "${KERNELS[@]}"; do
+    [[ "$(stat -c %Y "/boot/initrd.img-$kernel")" == "$(cat "$WORK/installed-$kernel.mtime")" ]] &&
+        pass "an unchanged upgrade leaves the initramfs of $kernel alone" ||
+        fail "an unchanged upgrade rebuilt the initramfs of $kernel"
+done
+[[ "$(selected)" == "$OURS" ]] && pass 'still selected after the upgrade' || fail "after reinstall: $(selected)"
 
 # Remove the same way: everything goes back.
 as_daemon apt-get remove -y better-boot-splash >"$WORK/remove.log" 2>&1 &&
@@ -134,6 +150,49 @@ for kernel in "${KERNELS[@]}"; do
         pass "the initramfs of $kernel boots the stand-in again" || fail "the initramfs of $kernel does not boot the stand-in"
 done
 [[ ! -e "$THEMES/better-os" ]] && pass 'the theme directory is gone' || fail 'the theme directory is left behind'
+[[ ! -e /var/lib/better-os/boot-splash.sha256 ]] && pass 'the checksum stamp is gone' || fail 'the stamp outlived removal'
+
+# The person chose the Better OS theme by hand (manual mode), then removes
+# the package: the alternative falls back to the best remaining candidate in
+# automatic mode, and every initramfs follows.
+as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install-ours.log" 2>&1 ||
+    { cat "$WORK/install-ours.log" >&2; fail 'the install before choosing by hand failed'; }
+update-alternatives --set default.plymouth "$OURS" >/dev/null
+[[ "$(status)" == manual ]] && pass 'the Better OS theme is chosen by hand' || fail "status: $(status)"
+as_daemon apt-get remove -y better-boot-splash >"$WORK/remove-ours.log" 2>&1 ||
+    { cat "$WORK/remove-ours.log" >&2; fail 'removing a hand-chosen splash failed'; }
+[[ "$(selected)" == "$STANDIN" && "$(status)" == auto ]] &&
+    pass 'removing a hand-chosen splash falls back to the stand-in, automatically' ||
+    fail "after removing a hand-chosen splash: $(selected) $(status)"
+for kernel in "${KERNELS[@]}"; do
+    [[ "$(readlink "$(default_in "$kernel")")" == "$STANDIN" ]] &&
+        pass "the initramfs of $kernel follows the fallback" || fail "the initramfs of $kernel kept the removed theme"
+done
+
+# A removal whose rebuild fails still removes the package, warns with the
+# command to run, and leaves the old initramfs in place.
+as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install-fail.log" 2>&1 ||
+    { cat "$WORK/install-fail.log" >&2; fail 'the install before the failing rebuild failed'; }
+snapshot failing
+mkdir -p /usr/local/sbin
+printf '#!/bin/sh\necho "update-initramfs: failing on purpose" >&2\nexit 1\n' > /usr/local/sbin/update-initramfs
+chmod 0755 /usr/local/sbin/update-initramfs
+sleep 1
+as_daemon apt-get remove -y better-boot-splash >"$WORK/remove-fail.log" 2>&1 &&
+    pass 'a removal whose rebuild fails still succeeds' ||
+    { cat "$WORK/remove-fail.log" >&2; fail 'a failing rebuild blocked the removal'; }
+grep -q "sudo update-initramfs -u -k all" "$WORK/remove-fail.log" &&
+    pass 'it warns and names the command' || fail 'no warning about the failed rebuild'
+dpkg-query -W -f '${Status}' better-boot-splash 2>/dev/null | grep -q 'not-installed\|config-files' &&
+    pass 'the package is removed, not half-configured' || fail "status: $(dpkg-query -W -f '${Status}' better-boot-splash 2>&1)"
+[[ "$(selected)" == "$STANDIN" ]] && pass 'the alternative moved anyway' || fail "after the failed rebuild: $(selected)"
+for kernel in "${KERNELS[@]}"; do
+    [[ "$(stat -c %Y "/boot/initrd.img-$kernel")" == "$(cat "$WORK/failing-$kernel.mtime")" ]] &&
+        [[ "$(modules_in "$kernel")" -gt 0 ]] &&
+        pass "the initramfs of $kernel is the previous one, intact" || fail "the initramfs of $kernel changed"
+done
+rm -f /usr/local/sbin/update-initramfs
+update-initramfs -u -k all >/dev/null 2>&1
 
 # A choice made by hand is never taken over, and nothing is rebuilt for it.
 update-alternatives --set default.plymouth "$BGRT" >/dev/null
@@ -153,6 +212,7 @@ for kernel in "${KERNELS[@]}"; do
         pass "the initramfs of $kernel was not rebuilt for a splash it does not show" ||
         fail "the initramfs of $kernel was rebuilt in manual mode"
 done
+[[ ! -e /var/lib/better-os/boot-splash.sha256 ]] && pass 'purge leaves no stamp' || fail 'the stamp outlived purge'
 
 rm -rf "$WORK"
 if ((FAILURES > 0)); then

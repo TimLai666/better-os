@@ -312,13 +312,13 @@ reset_package_inputs() {
 }
 
 # Appends the boot splash fragment (packaging/maintainer/boot-splash.sh) to
-# the package's postinst and prerm, creating each that does not exist yet.
-# Its failures fail the script: an initramfs that could not be rebuilt must
-# not leave the package looking installed.
+# the package's postinst, prerm and postrm, creating each that does not exist
+# yet. A rebuild that fails an install fails postinst, so the install is not
+# reported done; on removal it is a warning (the fragment says why).
 add_boot_splash_scripts() {
     local staging_dir="$1"
     local script path
-    for script in postinst prerm; do
+    for script in postinst prerm postrm; do
         path="$staging_dir/DEBIAN/$script"
         if [[ ! -f "$path" ]]; then
             printf '#!/bin/sh\nset -e\n' > "$path"

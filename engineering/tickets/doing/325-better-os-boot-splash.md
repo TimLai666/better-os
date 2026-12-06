@@ -2,8 +2,9 @@
 
 **Blocked by:** none
 
-**Blocked:** on the owner: ADR 0048's remaining decision (the record
-itself), and a real boot on the owner's machine.
+**Blocked:** on the owner: ADR 0048's two decisions (the record itself, and
+rebuilds other packages run inside the daemon's sandbox), and a real boot on
+the owner's machine.
 
 ## Why
 
@@ -59,7 +60,7 @@ and comes back if this is removed. Ticket 139 itself is not edited here
   manage displays" and plymouthd's `SIGRTMIN+21` is a fraction of a second
   (ticket 139's check). Removing it from Better Manager gives the previous
   splash back.
-- The owner has answered ADR 0048's remaining decision.
+- The owner has answered ADR 0048's decisions.
 
 ## Notes
 
@@ -96,3 +97,17 @@ and comes back if this is removed. Ticket 139 itself is not edited here
   updates, system upgrade, firmware upgrade, reset, shutdown, restart) at
   1920x1080 and 1366x768 scale 1 and 2880x1800 scale 2, in
   `/home/tim/Developer/better-os-evidence/boot-splash/directions/steps/`.
+- 2026-12-06, review of pull request 48: a failed rebuild now fails only an
+  install; on removal and abort paths it warns and the removal finishes. An
+  upgrade that changes no theme file rebuilds nothing (a checksum in
+  `/var/lib/better-os/boot-splash.sha256`, removed on purge). The rebuild
+  runs in the fixed unit `better-boot-splash-initramfs`, and a second one
+  waits for the first. The container check gained an unchanged-upgrade, a
+  hand-chosen-removal and a failed-rebuild-removal case, and
+  `check-fresh.sh` installs on an image without plymouth to show whether a
+  module-less initramfs is left (the P1).
+- **Open, waits for the owner (P1):** rebuilds that other packages run
+  inside the daemon's sandbox (plymouth's postinst, initramfs-tools'
+  trigger) can leave an initramfs without modules. Held with it:
+  `plymouth-theme-spinner` (which ships `two-step.so` on 22.04 and 24.04)
+  as a dependency, and a health check that fails without the module file.

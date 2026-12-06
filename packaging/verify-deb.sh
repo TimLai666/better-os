@@ -1429,7 +1429,21 @@ for script in postinst prerm; do
         printf 'The boot splash %s does not rebuild every initramfs outside the daemon sandbox\n' "$script" >&2
         exit 1
     }
+    # One named unit, so two rebuilds never run at once.
+    grep -qF "better_os_boot_splash_unit='better-boot-splash-initramfs'" "$splash_control/$script" &&
+        grep -qF -- '--unit="$better_os_boot_splash_unit"' "$splash_control/$script" || {
+        printf 'The boot splash %s does not rebuild in the named unit\n' "$script" >&2
+        exit 1
+    }
 done
+# A failed rebuild fails an install but only warns on removal, and purge
+# forgets the checksum stamp.
+grep -qE '^ +better_os_boot_splash_rebuild warn$' "$splash_control/prerm" &&
+    grep -qE '^ +better_os_boot_splash_rebuild strict$' "$splash_control/postinst" &&
+    grep -qx 'better_os_boot_splash_postrm "$@"' "$splash_control/postrm" || {
+    printf 'The boot splash scripts do not fail installs and warn on removals, or postrm is missing\n' >&2
+    exit 1
+}
 cmp "$ROOT_DIR/LICENSE" "$splash_extract/usr/share/doc/better-boot-splash/copyright" >/dev/null || {
     printf 'Project license notice does not match repository LICENSE in %s\n' "$splash_name" >&2
     exit 1
