@@ -39,49 +39,74 @@ Only one of three requests (`files_sandbox::launcher::parse`):
 
 | Request | Inputs, each checked | What it runs |
 | --- | --- | --- |
-| `probe` | an open filter descriptor | the sandbox around `/usr/bin/true` |
-| `thumbnailer` | the descriptor, an absolute regular input file, an absolute private output folder of the caller's own (0700, not a link), the thumbnailer's words | the thumbnailer in the sandbox, the input read-only, the folder at `/tmp` |
-| `helper` | the descriptor, an absolute regular program, its words | the program in the sandbox, read-only at `/helper`, with an empty `/tmp` |
+| `probe` | nothing | the sandbox around `/usr/bin/true` |
+| `thumbnailer` | an absolute regular input file, an absolute private output folder of the caller's own (0700, not a link), the thumbnailer's words | the thumbnailer in the sandbox, the input read-only, the folder at `/tmp` |
+| `helper` | an absolute regular program, its words | the program in the sandbox, read-only at `/helper`, with an empty `/tmp` |
 
-The arguments are built by `files_sandbox::args`, the code Better Files
-itself uses, and `/usr/bin/bwrap` is run by its absolute path with an empty
-environment. Nothing of the caller's reaches bubblewrap as an option; an
-unknown or repeated argument, a relative path, a folder others can enter, or
-a closed or standard descriptor is refused with exit 64 and nothing runs
-(`crates/files-sandbox/tests/launcher.rs`).
+What is enforced, and by whom:
 
-Every sandbox it makes is the one `engineering/specs/files-preview-policy.md`
-describes: `/usr` and the host's library links read-only, every namespace
-unshared, its own `/proc` and `/dev`, a new session, a cleared environment,
-and gnome-desktop's seccomp filter, which refuses `unshare`, `setns`,
-`mount`, `clone` with a new user namespace, `ptrace`, keyrings and
-`perf_event_open` inside it.
+- **By the launcher**, before anything runs: no descriptor beyond the
+  standard three may be open (it lists `/proc/self/fd` and refuses with exit
+  64 otherwise), so no filter, folder or socket of its caller's reaches
+  bubblewrap or the sandbox; the request must be one of the three, with no
+  unknown or repeated option and no bubblewrap option at all; the paths must
+  be what they claim. It then makes **gnome-desktop's seccomp filter
+  itself** (`files_sandbox::seccomp::seccomp_program`), writes it to a
+  memory file of its own (`memfd_create`), and passes that descriptor to
+  bubblewrap: no caller can choose the filter. (The first version took the
+  filter's descriptor from its caller; with an 8-byte allow-all filter a
+  caller kept full capabilities inside, and `ip link add … type dummy`
+  succeeded under the profile, where gnome-desktop's filter answers EPERM.
+  That request format is gone.)
+- **By bubblewrap**, with the launcher's arguments from `files_sandbox::args`
+  and an empty environment: `/usr` and the host's library links read-only,
+  every namespace unshared, its own `/proc` and `/dev`, a new session, a
+  cleared environment, and the filter above loaded before the program runs.
+- **By the filter**, inside: `unshare`, `setns`, `mount`, `clone` with a new
+  user namespace, `ptrace`, keyrings, `perf_event_open`, `TIOCSTI` and
+  `personality` refused, sockets only local, IP and netlink. CI checks under
+  the loaded profile that `unshare -r` inside fails.
+- **By the build**: the launcher is statically linked (`-C
+  target-feature=+crt-static`, `build-deb.sh`), so it has no interpreter and
+  no shared library and no `LD_PRELOAD` or `LD_LIBRARY_PATH` of its caller's
+  can load code into it; `verify-deb.sh` fails a package whose launcher has
+  an `INTERP` header or a `NEEDED` entry.
+- **Not by the launcher**: what the drawing helper does inside. The helper
+  confines itself with a stricter allow-list, Landlock and `no_new_privs`
+  (`files_preview::confine`) before it reads a byte; the launcher's filter is
+  the floor under it.
 
 ## Who can use it
 
 Anyone who can run a program as the person, as with bubblewrap where user
-namespaces are not restricted. The launcher gives such a program the
-sandboxes above and nothing else: no namespace it can configure, no mount it
-chooses, no bubblewrap option. That is narrower than what Ubuntu's Nautilus
-and Loupe profiles, or any distribution without the restriction, allow.
+namespaces are not restricted, and as with Nautilus and Loupe, whose
+profiles Ubuntu ships. The launcher gives such a program the sandboxes above
+and nothing else: no namespace it configures, no mount it chooses, no
+bubblewrap option, no filter of its own.
 
 ## What remains
 
+The same residual risk Ubuntu accepts for Nautilus and Loupe, not less:
+
+- A program running as the person can attach to the launcher with
+  `ptrace` (Ubuntu's Yama setting lets a process trace its own children) and
+  run code of its own under the `better-files-sandbox` label, with
+  `userns`; static linking closes `LD_PRELOAD`, not this. Ubuntu accepts the
+  same route into `nautilus` and `loupe`.
 - bubblewrap's own code runs with full capabilities inside its user
   namespace while it sets the sandbox up, fed the launcher's checked paths.
-  A bug there is reachable by anyone who can run the launcher, as it is on
-  every system without the restriction.
 - The kernel's user-namespace and namespace-setup code is reachable from
-  the launcher's label; the seccomp filter closes further namespaces only
-  after bubblewrap has made its own. The restriction Ubuntu added exists to
-  shrink exactly this surface, and the profile reopens it for this one
-  program.
+  the label; the filter closes further namespaces only after bubblewrap has
+  made its own. Ubuntu's restriction exists to shrink this surface, and the
+  profile reopens it for this one program.
 - What runs inside the sandbox shares the label: a thumbnailer that escaped
-  bubblewrap's mount namespace would still be under the seccomp filter, but
-  not under any AppArmor confinement.
-- The profile is loaded at install and at boot. A machine where AppArmor is
-  off ignores it; a machine whose AppArmor cannot read it never gets it
-  (22.04), and there user namespaces are not restricted.
+  bubblewrap's mount namespace would still be under the filter, but not under
+  any AppArmor confinement.
+- The profile is loaded at install and at boot. AppArmor off ignores it; an
+  AppArmor that cannot read it (22.04) never gets it, and there user
+  namespaces are not restricted; a profile the administrator put in
+  `/etc/apparmor.d/disable/` is installed and not loaded, as dh_apparmor
+  does.
 
 ## Fail closed
 
@@ -94,19 +119,27 @@ Nothing is ever run unsandboxed because the sandbox failed.
 ## How it is checked
 
 - `crates/files-sandbox/tests/launcher.rs`: every request reads back as
-  itself; sixteen malformed requests are refused; the launcher makes the
-  probe and a thumbnailer sandbox and refuses a request with exit 64.
+  itself; fifteen malformed requests are refused, a filter option among
+  them; a caller handing it an open descriptor (an allow-all filter) is
+  refused with exit 64; the launcher makes the probe and a thumbnailer
+  sandbox; `unshare -r` inside its sandbox fails.
 - `crates/files-preview/tests/pictures.rs`: a failing launcher falls back to
   bubblewrap, and neither working runs nothing.
 - `packaging/tests/apparmor-sandbox.test.sh`: the maintainer scripts install
   and load the profile, keep it on upgrade, unload and remove it with its
   cache on removal, reinstall it when a removal is undone, install nothing
-  where AppArmor cannot read it or is absent, and do not load it with
-  AppArmor off; the real parser reads the profile.
-- CI, on a stock Ubuntu 24.04 runner with the restriction on: bubblewrap
-  alone cannot make the sandbox, the launcher at its path with the profile
-  loaded can, and the same launcher elsewhere cannot.
+  where AppArmor cannot read it or is absent, unload and remove it when a
+  later AppArmor no longer reads it, do not load it when the administrator
+  disabled it or AppArmor is off; the real parser reads the profile.
+- `verify-deb.sh`: the profile names the launcher alone and grants nothing
+  but `userns`; the launcher is static; the scripts handle the profile.
+- CI, on a stock Ubuntu 24.04 runner with the restriction on and the profile
+  loaded: bubblewrap alone cannot make the sandbox; the static launcher at
+  its path can, and the same launcher elsewhere cannot; `helper --program
+  /usr/bin/unshare -- -r true` fails; a descriptor or a filter option from
+  the caller is refused.
 - Not checked: a package installed by dpkg on a stock 24.04 desktop with
-  AppArmor running at boot (a container cannot load profiles), and 22.04
-  (no runner image with its AppArmor at test time; the scripts' 22.04 path
-  is the stand-in case above).
+  AppArmor running at boot (a container cannot load profiles), the ptrace
+  route above (accepted, as for Nautilus and Loupe), and 22.04 (no runner
+  image with its AppArmor at test time; the scripts' 22.04 path is the
+  stand-in case above).

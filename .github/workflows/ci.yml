@@ -107,9 +107,10 @@ jobs:
       # `a_bubblewrap_that_cannot_make_the_sandbox_runs_nothing` checks with
       # stand-ins. The restriction is then lifted on this throwaway runner, as
       # Zorin OS 18 ships it (/etc/sysctl.d/20-apparmor-zorin.conf), so the
-      # tests that need a working sandbox run it for real. That proves the
-      # sandbox works where user namespaces are allowed; it does not prove it
-      # works on a stock Ubuntu 24.04 desktop, where it does not (ticket 331).
+      # tests that need a working sandbox run it for real. On a stock Ubuntu
+      # 24.04 desktop the sandbox is made through the launcher and its
+      # AppArmor profile instead (ADR 0049), which the step after the build
+      # checks under the restored stock policy (ticket 331).
       - name: Show that stock Ubuntu's policy stops bubblewrap, then lift it
         run: |
           if bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true; then
@@ -131,21 +132,39 @@ jobs:
       - name: The launcher's AppArmor profile makes the sandbox under the stock policy
         run: |
           set -eu
-          cargo build -p files-sandbox --example write_filter
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build -p files-sandbox --bin better-files-sandbox --target "$host" --target-dir target/static
+          launcher="target/static/$host/debug/better-files-sandbox"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
-          sudo install -D -m 0755 target/debug/better-files-sandbox /usr/libexec/better-files/sandbox
+          sudo install -D -m 0755 "$launcher" /usr/libexec/better-files/sandbox
           sudo apparmor_parser -r -W packaging/apparmor/better-files-sandbox
-          target/debug/examples/write_filter > "$RUNNER_TEMP/filter.bpf"
           if bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true; then
             echo "bubblewrap made a sandbox directly under the stock policy" >&2
             exit 1
           fi
-          /usr/libexec/better-files/sandbox probe --seccomp-fd 3 3< "$RUNNER_TEMP/filter.bpf"
+          /usr/libexec/better-files/sandbox probe
           echo "the launcher made the sandbox under the stock policy"
-          if target/debug/better-files-sandbox probe --seccomp-fd 3 3< "$RUNNER_TEMP/filter.bpf"; then
+          if "$launcher" probe; then
             echo "the launcher outside its profile's path made a sandbox" >&2
             exit 1
           fi
+          # Under the profile, nothing but the sandbox: a user namespace of
+          # its own inside is refused by the filter the launcher makes, and a
+          # filter or any descriptor from the caller is refused outright.
+          if /usr/libexec/better-files/sandbox helper --program /usr/bin/unshare -- -r /usr/bin/true; then
+            echo "unshare -r ran inside the launcher's sandbox" >&2
+            exit 1
+          fi
+          printf '\006\000\000\000\000\000\377\177' > "$RUNNER_TEMP/allow-all.bpf"
+          if /usr/libexec/better-files/sandbox probe 3< "$RUNNER_TEMP/allow-all.bpf"; then
+            echo "the launcher ran with a descriptor from its caller" >&2
+            exit 1
+          fi
+          if /usr/libexec/better-files/sandbox probe --seccomp-fd 0; then
+            echo "the launcher accepted a filter option" >&2
+            exit 1
+          fi
+          echo "the launcher refused what it must"
           sudo apparmor_parser -R packaging/apparmor/better-files-sandbox
           sudo rm -f /usr/libexec/better-files/sandbox
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

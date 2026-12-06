@@ -19,6 +19,7 @@ better_os_apparmor_source="$WORK_DIR/usr/lib/better-os/apparmor/better-files-san
 better_os_apparmor_profile="$WORK_DIR/etc/apparmor.d/better-files-sandbox"
 better_os_apparmor_cache="$WORK_DIR/var/cache/apparmor"
 better_os_apparmor_name='better-files-sandbox'
+better_os_apparmor_disabled="$WORK_DIR/etc/apparmor.d/disable/better-files-sandbox"
 better_os_apparmor_parser='stand_in_parser'
 better_os_aa_enabled='stand_in_aa_enabled'
 LOG="$WORK_DIR/log"
@@ -74,6 +75,28 @@ better_os_apparmor_postinst configure
 grep -q -- ' -r ' "$LOG" && fail 'loaded anyway' || pass 'nothing loaded'
 better_os_apparmor_prerm remove
 better_os_apparmor_postrm remove && pass 'removal is quiet there' || fail 'removal failed'
+READS_PROFILE=1
+
+# The administrator disabled it, as dh_apparmor honours: installed, not
+# loaded.
+fresh
+mkdir -p "$(dirname "$better_os_apparmor_disabled")"
+: > "$better_os_apparmor_disabled"
+better_os_apparmor_postinst configure
+[ -e "$better_os_apparmor_profile" ] && ! grep -q -- ' -r ' "$LOG" && pass 'a disabled profile is not loaded' || fail 'a disabled profile was loaded'
+rm -f "$better_os_apparmor_disabled"
+
+# An AppArmor that read it once and no longer does (a downgrade): the loaded
+# profile is unloaded, and the file and its cache go.
+fresh
+better_os_apparmor_postinst configure
+: > "$better_os_apparmor_cache/0123abcd.0/better-files-sandbox"
+: > "$LOG"
+READS_PROFILE=0
+better_os_apparmor_postinst configure
+grep -qx "parser -R $better_os_apparmor_profile" "$LOG" && pass 'unloaded when no longer read' || fail 'left loaded when no longer read'
+[ ! -e "$better_os_apparmor_profile" ] && [ ! -e "$better_os_apparmor_cache/0123abcd.0/better-files-sandbox" ] &&
+    pass 'and its file and cache go' || fail 'file or cache left when no longer read'
 READS_PROFILE=1
 
 # AppArmor off: installed for the next boot, not loaded now.

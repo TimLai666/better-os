@@ -323,16 +323,18 @@ fn run_once(
     limits: Limits,
 ) -> Result<Answer, PictureError> {
     let confinement = match route {
-        Some(_) => Confinement::Bubblewrap,
+        Some(route) => route.confinement(),
         None => Confinement::LimitsOnly,
     };
     let mut started = sandbox::start(confinement, limits, |_folder, fd| {
         let mut command = match route {
-            Some(route) => route.command(&sandbox::Request::Helper {
-                seccomp_fd: fd,
-                program: helper.to_path_buf(),
-                arguments: arguments.to_vec(),
-            }),
+            Some(route) => route.command(
+                &sandbox::Request::Helper {
+                    program: helper.to_path_buf(),
+                    arguments: arguments.to_vec(),
+                },
+                fd,
+            ),
             None => {
                 let mut command = Command::new(helper);
                 command.args(arguments).env_clear().current_dir("/");

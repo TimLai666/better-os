@@ -103,8 +103,10 @@ pub enum Route {
 }
 
 impl Route {
-    /// The command that makes the sandbox for `request`.
-    pub fn command(&self, request: &Request) -> Command {
+    /// The command that makes the sandbox for `request`. Directly, bubblewrap
+    /// reads the filter from `seccomp_fd`; the launcher takes no filter and
+    /// no descriptor from its caller and makes gnome-desktop's itself.
+    pub fn command(&self, request: &Request, seccomp_fd: i32) -> Command {
         match self {
             Route::Launcher(launcher) => {
                 let mut command = Command::new(launcher);
@@ -113,9 +115,17 @@ impl Route {
             }
             Route::Direct(bwrap) => {
                 let mut command = Command::new(bwrap);
-                command.args(request.bwrap_arguments());
+                command.args(request.bwrap_arguments(seccomp_fd));
                 command
             }
+        }
+    }
+
+    /// How [`start`] hands the filter over on this route.
+    pub fn confinement(&self) -> Confinement {
+        match self {
+            Route::Launcher(_) => Confinement::Launcher,
+            Route::Direct(_) => Confinement::Bubblewrap,
         }
     }
 }
@@ -162,13 +172,13 @@ fn probe_route(route: &Route) -> Result<(), String> {
         return Err(format!("{} is not installed", program.display()));
     }
     let mut started = start(
-        Confinement::Bubblewrap,
+        route.confinement(),
         Limits {
             wall: PROBE_DEADLINE,
             ..THUMBNAILER_LIMITS
         },
         |_folder, fd| {
-            let mut command = route.command(&Request::Probe { seccomp_fd: fd });
+            let mut command = route.command(&Request::Probe, fd);
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -258,7 +268,11 @@ pub struct Started {
 /// descriptor; without bubblewrap the child installs it itself before exec.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Confinement {
+    /// bubblewrap run directly, reading the filter from the descriptor.
     Bubblewrap,
+    /// Through the launcher, which takes no descriptor and makes its own
+    /// filter: nothing above the standard three reaches it.
+    Launcher,
     LimitsOnly,
 }
 
@@ -344,6 +358,7 @@ pub fn start(
                         return Err(std::io::Error::last_os_error());
                     }
                 }
+                Confinement::Launcher => {}
                 Confinement::LimitsOnly => {
                     // It ends when the thread that started it does.
                     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
@@ -423,7 +438,7 @@ pub fn run(
         wall: limit,
         ..THUMBNAILER_LIMITS
     };
-    let mut started = start(Confinement::Bubblewrap, limits, |folder, fd| {
+    let mut started = start(route.confinement(), limits, |folder, fd| {
         // The only place it may write: private, as the launcher requires.
         let output_dir = folder.join("out");
         let _ = fs::create_dir(&output_dir);
@@ -431,12 +446,14 @@ pub fn run(
             &output_dir,
             <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
         );
-        let mut command = route.command(&Request::Thumbnailer {
-            seccomp_fd: fd,
-            input: input.to_path_buf(),
-            output_dir,
-            program: program.to_vec(),
-        });
+        let mut command = route.command(
+            &Request::Thumbnailer {
+                input: input.to_path_buf(),
+                output_dir,
+                program: program.to_vec(),
+            },
+            fd,
+        );
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())

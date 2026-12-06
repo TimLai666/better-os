@@ -47,14 +47,21 @@ the sandbox cannot start.
 
 1. A launcher, `/usr/libexec/better-files/sandbox` (crate `files-sandbox`,
    binary `better-files-sandbox`, libc only), in the `better-files`
-   package. It takes exactly one of three requests (`probe`, `thumbnailer`,
-   `helper`), checks every part (absolute paths of a regular input file, a
-   private output folder of the caller's own, a regular helper program, an
-   open filter descriptor from 3 to 1023, nothing unknown or repeated),
-   builds bubblewrap's arguments with the same code Better Files uses
-   (`files_sandbox::args`), and runs `/usr/bin/bwrap` with them and an empty
-   environment. It takes no bubblewrap option from its caller and runs
-   nothing outside bubblewrap.
+   package, built statically (no interpreter, no shared library, so no
+   `LD_PRELOAD` of its caller's loads into it; `verify-deb.sh` checks). It
+   refuses to run with any descriptor beyond the standard three, takes
+   exactly one of three requests (`probe`, `thumbnailer`, `helper`), checks
+   every part (absolute paths of a regular input file, a private output
+   folder of the caller's own, a regular helper program, nothing unknown or
+   repeated), builds bubblewrap's arguments with the same code Better Files
+   uses (`files_sandbox::args`), makes gnome-desktop's seccomp filter itself
+   in a memory file of its own, and runs `/usr/bin/bwrap` with them and an
+   empty environment. It takes no bubblewrap option and no filter from its
+   caller and runs nothing outside bubblewrap. (Its first version took the
+   filter's descriptor from the caller, so any program could hand it an
+   allow-all filter and keep full capabilities inside under the profile's
+   label; the security review of 2026-12-06 found it, and the filter is now
+   the launcher's alone.)
 2. An AppArmor profile, `better-files-sandbox`, attached to that path alone,
    modelled on Ubuntu's Nautilus and Loupe profiles: `flags=(unconfined)`
    with `userns,`, and an `include if exists <local/better-files-sandbox>`
@@ -82,10 +89,13 @@ the sandbox cannot start.
   launcher outside the profile's path fail.
 - A person, or any program running as them, can run the launcher. What it
   makes is only the sandbox above, with gnome-desktop's seccomp filter
-  inside, which refuses a further user namespace; the widened surface is
-  bubblewrap's own code run with capabilities inside its namespace, and the
-  kernel's user-namespace code it reaches. The security review lists what
-  remains.
+  inside (the launcher's own), which refuses a further user namespace; CI
+  checks that `unshare -r` fails inside it under the loaded profile. The
+  remaining risk is the one Ubuntu accepts for Nautilus and Loupe: the
+  kernel's user-namespace code, bubblewrap's own setup with capabilities,
+  and a program running as the person attaching to the launcher with ptrace
+  (Yama lets a parent trace its child) to run its own code under the label.
+  The security review lists it.
 - A change to the launcher's accepted requests, the arguments it builds, the
   profile's rules or the scripts that load it updates the security review
   in the same commit; widening the profile needs a new ADR.

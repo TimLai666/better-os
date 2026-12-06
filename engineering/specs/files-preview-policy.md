@@ -229,9 +229,10 @@ does not restrict user namespaces at all.
 
 The owner decided (2026-12-06, ADR 0049) that Better Files gets the same
 permission, contained: a launcher, `/usr/libexec/better-files/sandbox`, that
-accepts only Better Files' three sandboxes (probe, thumbnailer, helper),
-builds their bubblewrap arguments with the same code (`files_sandbox::args`)
-and runs `/usr/bin/bwrap`, and an AppArmor profile, `better-files-sandbox`,
+accepts only Better Files' three sandboxes (probe, thumbnailer, helper) and
+no descriptor or filter from its caller, builds their bubblewrap arguments
+with the same code (`files_sandbox::args`), makes gnome-desktop's filter
+itself, and runs `/usr/bin/bwrap`, built statically, and an AppArmor profile, `better-files-sandbox`,
 naming that path alone, `flags=(unconfined)` with `userns`, as Ubuntu's
 Nautilus and Loupe profiles are. The package's postinst installs the profile
 into `/etc/apparmor.d` and loads it only where the machine's AppArmor reads

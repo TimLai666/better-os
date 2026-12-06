@@ -577,6 +577,13 @@ for package_name in \
                 printf 'The sandbox profile grants more than userns\n' >&2
                 exit 1
             fi
+            # The launcher is static: no interpreter, no shared library, so
+            # nothing of its caller's environment loads into it.
+            launcher="$extract_dir/usr/libexec/better-files/sandbox"
+            if readelf -l "$launcher" | grep -q 'INTERP' || readelf -d "$launcher" | grep -q 'NEEDED'; then
+                printf 'The sandbox launcher is not statically linked\n' >&2
+                exit 1
+            fi
             if find "$extract_dir/etc" -type f 2>/dev/null | grep -q .; then
                 printf 'Better Files ships a file in /etc; its profile is installed by its postinst\n' >&2
                 exit 1

@@ -121,7 +121,6 @@ cargo build --release \
     -p monitor-cli \
     -p launcher-gui \
     -p files-gui \
-    -p files-sandbox \
     -p defaults-core \
     -p git-gui \
     -p touchpad-gui \
@@ -137,6 +136,17 @@ cargo build --release \
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 BUILD_DIR="$TARGET_DIR/release"
+# The sandbox launcher alone, statically linked (ticket 331, ADR 0049): it is
+# the one program the better-files-sandbox AppArmor profile lets make a user
+# namespace, so no LD_PRELOAD or library of its caller's may load into it.
+# Built for the host target with crt-static, in a target folder of its own so
+# the flag reaches nothing else, and put beside the other release binaries.
+RUST_HOST="$(rustc -vV | sed -n 's/^host: //p')"
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" cargo build --release \
+    -p files-sandbox --bin better-files-sandbox \
+    --target "$RUST_HOST" --target-dir "$TARGET_DIR/static"
+install -m 0755 "$TARGET_DIR/static/$RUST_HOST/release/better-files-sandbox" \
+    "$BUILD_DIR/better-files-sandbox"
 mkdir -p "$OUTPUT_DIR"
 # Clear the packages a previous build left here. `verify-deb.sh` selects each
 # package by a version-agnostic glob and fails when that glob matches more than
@@ -432,11 +442,6 @@ write_user_unit_scripts() {
     done
 }
 
-# Append a package's system-service half to its maintainer scripts. Only
-# better-touchpad has one today, the scroll pass-through: the fragment
-# (packaging/maintainer/touchpad-scroll.sh) defines better_os_scroll_postinst,
-# _prerm, and _postrm, and the header below is its. A script the user-unit half
-# already wrote keeps what it has, and the fragment runs after it.
 # Appends the AppArmor fragment to the package's postinst, prerm and postrm.
 write_apparmor_fragment() {
     local staging_dir="$1"
@@ -454,6 +459,7 @@ write_apparmor_fragment() {
             printf "better_os_apparmor_profile='/etc/apparmor.d/%s'\n" "$profile"
             printf "better_os_apparmor_cache='/var/cache/apparmor'\n"
             printf "better_os_apparmor_name='%s'\n" "$profile"
+            printf "better_os_apparmor_disabled='/etc/apparmor.d/disable/%s'\n" "$profile"
             printf "better_os_apparmor_parser='apparmor_parser'\n"
             printf "better_os_aa_enabled='aa-enabled'\n\n"
             cat "$ROOT_DIR/packaging/maintainer/apparmor-sandbox.sh"
@@ -464,6 +470,11 @@ write_apparmor_fragment() {
     done
 }
 
+# Append a package's system-service half to its maintainer scripts. Only
+# better-touchpad has one today, the scroll pass-through: the fragment
+# (packaging/maintainer/touchpad-scroll.sh) defines better_os_scroll_postinst,
+# _prerm, and _postrm, and the header below is its. A script the user-unit half
+# already wrote keeps what it has, and the fragment runs after it.
 write_system_fragment() {
     local staging_dir="$1"
     local fragment="$2"
