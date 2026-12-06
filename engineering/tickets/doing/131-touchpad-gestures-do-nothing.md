@@ -248,15 +248,23 @@ for three minutes while the owner swiped; nothing was written or called):
   2431-2432 and 2475-2476). So one millimetre of finger travel is
   1000 / 25.4 × 0.267 ≈ 10.5 units. Keeping a pad of 1000 would have made a
   whole swipe 180 units (≈ 17 mm), a commit 108 (≈ 10 mm) and arming 18
-  (≈ 1.7 mm). The scale is now per axis and taken from GNOME 46:
+  (≈ 1.7 mm). The scale is now per axis and set against GNOME 46's:
   `swipeTracker.js` lines 15-16 make a whole swipe 400 units across and 300
-  down, and `_getEndProgress` (lines 670-677) commits a slow one past half.
-  `EventScale::default()` is 400 / 2 / (0.18 × 0.6) ≈ 1852 units across and
-  150 / 0.108 ≈ 1389 down, so a slow swipe commits at 200 units (≈ 19 mm)
-  across and 150 (≈ 14 mm) up or down, where GNOME's own does; arming is 33
-  and 25 units against GNOME's 16 for deciding a direction
-  (`a_slow_swipe_commits_where_gnomes_own_swipe_does`). None of it has been
-  measured against the owner's hand.
+  down, and `_getEndProgress` (lines 670-677) commits a slow one past half,
+  200 and 150 units (≈ 19 and 14 mm). The review first set the slow commit
+  there; the check against the owner's swipes below showed two slow swipes
+  that worked on 0.2.17 would then fall short, so the slow commit is about
+  half of GNOME's: 105 units across (≈ 10 mm) and the same fraction of
+  GNOME's vertical, about 79 (≈ 7.5 mm) up or down
+  (`ingest::SWIPE_COMMIT_UNITS_X`/`_Y`; `EventScale::default()` is 105 /
+  0.108 ≈ 972 units to the pad across and ≈ 729 down), chosen so every swipe
+  that worked on 0.2.17 still works. Arming is kept apart from the commit
+  (`RecognizerScale::swipe_arm_progress_x`/`_y`, set from
+  `SWIPE_ARM_UNITS_X`/`_Y`), at about 33 and 25 units against GNOME's 16 for
+  deciding a direction, so the shorter commit does not let a wobble arm a
+  direction (`a_slow_swipe_commits_at_about_half_of_gnomes_distance`). None
+  of it has been measured against the owner's hand; the next release's
+  journal is to confirm it.
 - **Direction is the axis that moved most.** `advance` used to arm the first
   candidate in the preset's order past the arming point and never decide
   again, so a swipe left whose first units also went up armed the overview
@@ -283,11 +291,11 @@ for three minutes while the owner swiped; nothing was written or called):
   cancels wherever it got to, slower is the value at release.
   `touchpad-gestures` measures it from the contacts' centre over the frames
   in the 150 ms before the lift, with the commit speed GNOME's 0.6 units per
-  ms over `EventScale`'s pad (0.6 / 1852 and 0.6 / 1389 of the pad per ms);
+  ms over `EventScale`'s pad (0.6 / 972 and 0.6 / 729 of the pad per ms);
   a swipe's end, which carries no motion, is no longer sent as a frame, so
   the speed is measured to the last update as GNOME's is.
   `launcher-platform` measures progress per ms over the same window, with a
-  default of 0.6 / 333 (the swipe across). One difference from GNOME, on
+  default of 0.6 / 175 (the whole swipe across in units). One difference from GNOME, on
   purpose: when nothing is as recent as the window (the fingers stopped
   longer than 150 ms before lifting), GNOME's `splice(0, -1)` trims nothing
   and the old motion still counts; here it leaves no speed. Tests:
@@ -313,15 +321,17 @@ for three minutes while the owner swiped; nothing was written or called):
   Taking each swipe at a constant speed (an assumption; the real release
   speed over the last 150 ms is not known), the eight quick ones (124-215
   ms) averaged 1.2 to 3.1 unaccelerated units per ms and about 160 to 500
-  units, and the 406 ms one 1.6 units per ms and about 660: all commit under
-  the new rule, by distance or by speed. Two that worked on 0.2.17 would
-  not: the 455 ms one (about 139 units at 0.31 per ms) and the 4.3 s one
-  (about 150 units at 0.04 per ms) fall short of the 200-unit slow commit
-  GNOME's own swipe needs. That is an estimate from averages and is the
-  first thing the next release's journal should confirm or refute; if it
-  holds, the slow commit is too long for this hand (the slow swipes that
-  worked were 13 to 15 mm), and `EventScale`'s pad is what to shorten. The
-  89-unit one (about 8 mm, 0.17 per ms) stays short either way.
+  units, and the 406 ms one 1.6 units per ms and about 660: all commit, by
+  distance or by speed. The two slow ones that worked on 0.2.17, the 455 ms
+  one (about 139 units at 0.31 per ms, ≈ 13 mm) and the 4.3 s one (about
+  150 units at 0.04 per ms, ≈ 15 mm), would have fallen short of GNOME's
+  200-unit slow commit; under the 105-unit commit chosen for that reason
+  (decision of 2026-12-06: nothing that worked on 0.2.17 may stop working)
+  they commit, and the 89-unit one that did nothing (about 8 mm, 0.17 per
+  ms) still does not. `the_owners_recorded_swipes_keep_working_as_far_as_the_estimates_go`
+  replays these estimates at a constant speed and says in its doc that they
+  are estimates from accelerated totals. The next release's journal is what
+  confirms or refutes them.
 - **The journal now says why.** "gesture ended" carries how far the gesture
   went, in unaccelerated units, and what the recognizer made of it: the
   gesture it armed, the progress at release, the threshold, the peak, and
@@ -355,9 +365,11 @@ Log out and in once after the update so GNOME loads the new extension, then
 `journalctl --user -b -f -u better-touchpad-gestures.service` and swipe with
 four fingers slowly and quickly, left, right and up. Each "gesture ended" line
 now gives the unaccelerated travel. If a deliberate slow swipe still ends
-"released short", the line gives the travel to set `EventScale`'s
-`swipe_pad_units_x` or `_y` from (the pad is the travel of a comfortable
-slow swipe divided by 0.108); if quick flicks end "released short", that is
+"released short", the line gives the travel to set
+`ingest::SWIPE_COMMIT_UNITS_X` (the vertical follows it) from: a little
+under the travel of a comfortable slow swipe. Also check that the 455 ms-
+and 4 s-like slow swipes really travel more than 105 units, which is what
+the chosen commit rests on; if quick flicks end "released short", that is
 the speed rule above (the line says the speed it was released at); if a swipe
 ends "nothing armed" or names the
 wrong gesture, the direction rule is what to look at.

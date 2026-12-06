@@ -123,10 +123,10 @@ impl Default for GestureThresholds {
             cooldown: Duration::from_millis(350),
             fingers: 5,
             // GNOME 46's 0.6 unaccelerated units per millisecond
-            // (`swipeTracker.js` line 25) over the 333 units that are a whole
-            // swipe across in `touchpad-gestures` (0.18 of a pad of about
-            // 1852): the speed that commits a swipe there, in progress.
-            commit_speed: 0.6 / (400.0 / 2.0 / 0.6),
+            // (`swipeTracker.js` line 25) over the 175 units that are a whole
+            // swipe across in `touchpad-gestures` (its slow commit of 105 at
+            // 0.6): the speed that commits a swipe there, in progress.
+            commit_speed: 0.6 / (105.0 / 0.6),
             // GNOME's `EVENT_HISTORY_THRESHOLD_MS` (line 18).
             velocity_window: Duration::from_millis(150),
         }
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn the_release_speed_decides_a_quick_flick_either_way() {
         let thresholds = GestureThresholds::default();
-        // 0.35 in 64 ms is about three times the commit speed.
+        // 0.35 in 64 ms is about 1.6 times the commit speed.
         let quick = [(0, 0.05), (16, 0.15), (32, 0.25), (48, 0.32), (64, 0.40)];
         let start = Instant::now();
         let mut recognizer = GestureRecognizer::new(thresholds);

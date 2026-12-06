@@ -182,6 +182,23 @@ impl CompositorGesture {
 pub const GNOME_46_SWIPE_WIDTH_UNITS: f32 = 400.0;
 pub const GNOME_46_SWIPE_HEIGHT_UNITS: f32 = 300.0;
 
+/// Where a slow swipe commits, in unaccelerated units: about half of where
+/// GNOME 46 commits its own (200 across), so every swipe that worked for the
+/// owner on 0.2.17 still works (ticket 131: the slowest that worked are
+/// estimated at about 139 and 150 units). Up or down, the same fraction of
+/// GNOME's shorter vertical swipe.
+pub const SWIPE_COMMIT_UNITS_X: f32 = 105.0;
+pub const SWIPE_COMMIT_UNITS_Y: f32 =
+    SWIPE_COMMIT_UNITS_X * GNOME_46_SWIPE_HEIGHT_UNITS / GNOME_46_SWIPE_WIDTH_UNITS;
+
+/// Where a swipe arms, in unaccelerated units: a sixth of GNOME's slow
+/// commit (about 33 across, 25 up or down, ≈ 3 and 2.4 mm), against
+/// GNOME's 16 for deciding a swipe's direction. Kept apart from the commit,
+/// so shortening the commit does not let a wobble at the start arm a
+/// direction.
+pub const SWIPE_ARM_UNITS_X: f32 = GNOME_46_SWIPE_WIDTH_UNITS / 2.0 / 6.0;
+pub const SWIPE_ARM_UNITS_Y: f32 = GNOME_46_SWIPE_HEIGHT_UNITS / 2.0 / 6.0;
+
 /// How a compositor's swipe motion becomes a fraction of the pad.
 ///
 /// **The unit.** Mutter 46 passes libinput's unaccelerated gesture deltas on
@@ -195,26 +212,29 @@ pub const GNOME_46_SWIPE_HEIGHT_UNITS: f32 = 300.0;
 /// finger travel is therefore 1000 / 25.4 × 0.9 × 0.2968 ≈ 10.5 units, on any
 /// pad whose kernel driver reports its resolution.
 ///
-/// **The figures.** Chosen so a slow swipe commits at the distance GNOME's
-/// own swipe needs: half of GNOME's whole swipe, 200 units (≈ 19 mm) across
-/// and 150 (≈ 14 mm) up or down. With the shipped
+/// **The figures.** A slow swipe commits at [`SWIPE_COMMIT_UNITS_X`], 105
+/// units (≈ 10 mm) across, and [`SWIPE_COMMIT_UNITS_Y`], about 79 (≈ 7.5 mm)
+/// up or down: about half of where GNOME 46 commits its own (200 and 150,
+/// half of the 400 and 300 that are its whole swipe), chosen so every swipe
+/// that worked for the owner on 0.2.17 still works. With the shipped
 /// [`RecognizerScale::swipe_travel`] of 0.18 and activation of 0.6 that is
-/// 200 / 0.108 ≈ 1852 units to the pad across and 150 / 0.108 ≈ 1389 down
-/// it; arming (0.10 of a whole swipe) is then 33 and 25 units (≈ 3 and
-/// 2.4 mm), against GNOME's 16 for deciding a swipe's direction. Two axes,
+/// 105 / 0.108 ≈ 972 units to the pad across and ≈ 729 down it. Arming is
+/// kept apart from the commit, at [`SWIPE_ARM_UNITS_X`] and `_Y` (about 33
+/// and 25 units), through [`RecognizerScale::swipe_arm_progress`]. Two axes,
 /// as GNOME has, because its vertical swipe is shorter.
 ///
-/// **Not measured against a hand.** Ticket 131 read fifteen of the owner's
-/// swipes off the bus on 2026-11-22, but 0.2.17's extension sent them
-/// *accelerated*, so those figures (a slow swipe of 89 that did nothing,
-/// quick ones of 139 to 1038 that worked, against a commit at 108 when the
-/// pad was 1000 "pixels") say only that the accelerated figure was the
-/// fault. These values come from GNOME's, and the journal's "gesture ended"
-/// lines (travel in units, progress reached, threshold needed) are what to
-/// tune them from once a hand has used them. A quick flick commits on its
-/// speed whatever its length, as GNOME's does (`recognizer::velocity`), at
-/// GNOME's 0.6 units per millisecond over this scale's pad
-/// ([`EventRecognizer::with_scales`]).
+/// **Not measured against a hand; to be confirmed by the next release's
+/// journal.** Ticket 131 read fifteen of the owner's swipes off the bus on
+/// 2026-11-22, but 0.2.17's extension sent them *accelerated*. Estimated in
+/// unaccelerated units from those totals, the slow ones that worked came to
+/// about 139 and 150 units and the one that did nothing to about 89, which
+/// is what the commit sits between
+/// (`the_owners_recorded_swipes_keep_working_as_far_as_the_estimates_go`).
+/// The journal's "gesture ended" lines (travel in units, progress reached,
+/// threshold needed, release speed) are what to tune from. A quick flick
+/// commits on its speed whatever its length, as GNOME's does
+/// (`recognizer::velocity`), at GNOME's 0.6 units per millisecond over this
+/// scale's pad ([`EventRecognizer::with_scales`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EventScale {
     /// Unaccelerated units of horizontal swipe motion that count as the
@@ -229,8 +249,8 @@ impl Default for EventScale {
         let committed_fraction = RecognizerScale::default().swipe_travel
             * crate::definition::GestureDefinition::DEFAULT_ACTIVATION;
         Self {
-            swipe_pad_units_x: GNOME_46_SWIPE_WIDTH_UNITS / 2.0 / committed_fraction,
-            swipe_pad_units_y: GNOME_46_SWIPE_HEIGHT_UNITS / 2.0 / committed_fraction,
+            swipe_pad_units_x: SWIPE_COMMIT_UNITS_X / committed_fraction,
+            swipe_pad_units_y: SWIPE_COMMIT_UNITS_Y / committed_fraction,
         }
     }
 }
@@ -338,6 +358,11 @@ impl EventRecognizer {
         let speed = crate::recognizer::velocity::GNOME_46_COMMIT_UNITS_PER_MS;
         scale.swipe_commit_speed_x = speed / events.swipe_pad_units_x;
         scale.swipe_commit_speed_y = speed / events.swipe_pad_units_y;
+        // And the arming distance in units, whatever the pad's size.
+        scale.swipe_arm_progress_x =
+            SWIPE_ARM_UNITS_X / (events.swipe_pad_units_x * scale.swipe_travel);
+        scale.swipe_arm_progress_y =
+            SWIPE_ARM_UNITS_Y / (events.swipe_pad_units_y * scale.swipe_travel);
         Self {
             recognizer: Recognizer::with_scale(definitions.clone(), scale),
             definitions,
@@ -639,11 +664,11 @@ mod tests {
         EventScale::default().swipe_pad_units_x * RecognizerScale::default().swipe_travel
     }
 
-    /// Ticket 131: a slow swipe commits at the distance GNOME 46's own needs,
-    /// half of its whole swipe (200 units across, 150 up or down), and not
-    /// before.
+    /// Ticket 131: a slow swipe commits at about half of where GNOME 46
+    /// commits its own (105 units across, about 79 up or down), and not
+    /// before; it arms at about 33 and 25 units, apart from the commit.
     #[test]
-    fn a_slow_swipe_commits_where_gnomes_own_swipe_does() {
+    fn a_slow_swipe_commits_at_about_half_of_gnomes_distance() {
         let left = |units: f32| {
             let mut stream = vec![CompositorGesture::swipe(
                 CompositorPhase::Begin,
@@ -671,21 +696,68 @@ mod tests {
             stream
         };
         let mut recognizer = preset();
-        assert!(completed(&replay(&mut recognizer, &left(190.0))).is_empty());
+        assert!(completed(&replay(&mut recognizer, &left(100.0))).is_empty());
         let mut recognizer = preset();
         assert_eq!(
-            completed(&replay(&mut recognizer, &left(205.0))),
+            completed(&replay(&mut recognizer, &left(110.0))),
             vec!["workspace-next"]
         );
         let mut recognizer = preset();
-        assert!(completed(&replay(&mut recognizer, &swipe_up_over(0, 140.0, 8, 100))).is_empty());
+        assert!(completed(&replay(&mut recognizer, &swipe_up_over(0, 74.0, 8, 100))).is_empty());
         let mut recognizer = preset();
         assert_eq!(
-            completed(&replay(&mut recognizer, &swipe_up_over(0, 155.0, 8, 100))),
+            completed(&replay(&mut recognizer, &swipe_up_over(0, 84.0, 8, 100))),
             vec!["overview"]
         );
-        assert!((whole_swipe_across() * 0.6 - 200.0).abs() < 0.01);
-        assert!((whole_swipe_up() * 0.6 - 150.0).abs() < 0.01);
+        assert!((whole_swipe_across() * 0.6 - 105.0).abs() < 0.01);
+        assert!((whole_swipe_up() * 0.6 - 78.75).abs() < 0.01);
+        let scale = preset().recognizer().scale();
+        assert!((whole_swipe_across() * scale.swipe_arm_progress_x - 33.33).abs() < 0.01);
+        assert!((whole_swipe_up() * scale.swipe_arm_progress_y - 25.0).abs() < 0.01);
+    }
+
+    /// Ticket 131: every swipe that worked for the owner on 0.2.17 still
+    /// works, and the one that did nothing still does nothing. **The inputs
+    /// are estimates**: 0.2.17's extension sent accelerated motion, the
+    /// per-event capture of 2026-11-22 is gone, and these travels are the
+    /// recorded totals turned into unaccelerated units by libinput 1.25's
+    /// touchpad acceleration at speed setting 0, taking each swipe at a
+    /// constant speed (the ticket's notes). Each is replayed at that constant
+    /// speed, to the left (the 4.3 s one went right; the axis is what
+    /// counts), with an update every 8 ms.
+    #[test]
+    fn the_owners_recorded_swipes_keep_working_as_far_as_the_estimates_go() {
+        let steady = |units: f32, duration_ms: u64| {
+            let steps = duration_ms / 8;
+            let updates: Vec<(u64, f32)> = (1..=steps)
+                .map(|step| (step * 8, units / steps as f32))
+                .collect();
+            swipe_left(&updates, duration_ms + 4)
+        };
+        // 455 ms, about 139 units (0.31 per ms): worked on 0.2.17.
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &steady(139.0, 455))),
+            vec!["workspace-next"]
+        );
+        // 4.3 s, about 150 units (0.04 per ms): worked on 0.2.17.
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &steady(150.0, 4_341))),
+            vec!["workspace-next"]
+        );
+        // 509 ms, about 89 units (0.17 per ms): did nothing, and still does
+        // not, by distance or by speed.
+        let mut recognizer = preset();
+        assert!(completed(&replay(&mut recognizer, &steady(89.0, 509))).is_empty());
+        // The quick ones, the shortest and the longest, at their averages.
+        for (units, ms) in [(161.0, 137), (503.0, 161)] {
+            let mut recognizer = preset();
+            assert_eq!(
+                completed(&replay(&mut recognizer, &steady(units, ms))),
+                vec!["workspace-next"]
+            );
+        }
     }
 
     /// A swipe to the left: `updates` of `(milliseconds after the start,

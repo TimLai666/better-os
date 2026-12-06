@@ -534,7 +534,7 @@ fn a_suppression_left_by_an_older_service_is_lifted_when_the_adapter_attaches() 
 
 /// A four-finger swipe to the left shaped like the owner's slow one of
 /// 2026-11-22 (117 small updates over half a second, 88.7 in all, then
-/// reported accelerated): well short of the 200 units a slow swipe needs.
+/// reported accelerated): short of the 105 units a slow swipe needs.
 fn owners_slow_swipe_left(from_ms: u64) -> Vec<SessionEvent> {
     let swipe_x = |phase: u32, fingers: u32, dx: f64, dy: f64, at_ms: u64| {
         SessionEvent::Gesture(ShellGestureEvent::Swipe {
@@ -576,8 +576,8 @@ fn a_swipe_that_does_nothing_says_how_far_it_went_and_why() {
     assert_eq!(
         ended[0],
         "gesture ended: swipe with 4 fingers on an unknown device, the global profile; \
-         moved 89 units left and 0 units down (unaccelerated); workspace-next reached 0.27 \
-         of the 0.60 it needed (peak 0.27) and was released at 0.3 times the commit speed: \
+         moved 89 units left and 0 units down (unaccelerated); workspace-next reached 0.51 \
+         of the 0.60 it needed (peak 0.51) and was released at 0.3 times the commit speed: \
          released short, nothing performed"
     );
     assert_eq!(
@@ -609,7 +609,7 @@ fn a_quick_flick_commits_by_speed_and_the_journal_says_so() {
             device: None,
         })
     };
-    // 100 units to the left in 40 ms: 2.5 units per ms, half the distance a
+    // 100 units to the left in 40 ms: 2.5 units per ms, short of the 105 a
     // slow swipe needs.
     let mut events = vec![flick(0, 0.0, 0)];
     for step in 1..=5 {
@@ -627,7 +627,7 @@ fn a_quick_flick_commits_by_speed_and_the_journal_says_so() {
     assert!(
         ended[0].ends_with(
             "moved 100 units left and 0 units down (unaccelerated); workspace-next reached \
-             0.30 of the 0.60 it needed and was released moving on at 4.2 times the commit \
+             0.57 of the 0.60 it needed and was released moving on at 4.2 times the commit \
              speed: committed by speed"
         ),
         "{}",

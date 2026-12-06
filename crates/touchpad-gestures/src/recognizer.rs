@@ -146,8 +146,15 @@ pub struct RecognizerScale {
     pub tap_travel: f32,
     /// The turn a rotate needs to be complete, in radians.
     pub rotate_turn: f32,
-    /// How far a gesture must get before anything is emitted at all.
+    /// How far a gesture must get before anything is emitted at all. A swipe
+    /// uses its own, below.
     pub arm_progress: f32,
+    /// How far a swipe across must get before it arms, in its own progress.
+    /// Apart from `arm_progress` so the swipe's arming distance stays where
+    /// it is when its commit distance changes (ticket 131).
+    pub swipe_arm_progress_x: f32,
+    /// The same for a swipe up or down.
+    pub swipe_arm_progress_y: f32,
     /// The speed, in fractions of the pad per millisecond, at which an armed
     /// swipe across commits when it is released whatever its length, and at
     /// which one moving back cancels whatever its length (ticket 131,
@@ -196,9 +203,13 @@ impl Default for RecognizerScale {
         // over that many units to the pad. Written out from the same GNOME
         // figures rather than read from `EventScale::default()`, which reads
         // this struct's `swipe_travel`.
-        let committed = swipe_travel * crate::definition::GestureDefinition::DEFAULT_ACTIVATION;
-        let pad_x = crate::ingest::GNOME_46_SWIPE_WIDTH_UNITS / 2.0 / committed;
-        let pad_y = crate::ingest::GNOME_46_SWIPE_HEIGHT_UNITS / 2.0 / committed;
+        use crate::ingest::{
+            SWIPE_ARM_UNITS_X, SWIPE_ARM_UNITS_Y, SWIPE_COMMIT_UNITS_X, SWIPE_COMMIT_UNITS_Y,
+        };
+        let activation = crate::definition::GestureDefinition::DEFAULT_ACTIVATION;
+        let committed = swipe_travel * activation;
+        let pad_x = SWIPE_COMMIT_UNITS_X / committed;
+        let pad_y = SWIPE_COMMIT_UNITS_Y / committed;
         Self {
             swipe_travel,
             pinch_travel: 0.06,
@@ -207,6 +218,8 @@ impl Default for RecognizerScale {
             tap_travel: 0.02,
             rotate_turn: 0.5,
             arm_progress: 0.10,
+            swipe_arm_progress_x: activation * SWIPE_ARM_UNITS_X / SWIPE_COMMIT_UNITS_X,
+            swipe_arm_progress_y: activation * SWIPE_ARM_UNITS_Y / SWIPE_COMMIT_UNITS_Y,
             swipe_commit_speed_x: velocity::GNOME_46_COMMIT_UNITS_PER_MS / pad_x,
             swipe_commit_speed_y: velocity::GNOME_46_COMMIT_UNITS_PER_MS / pad_y,
             velocity_window_ms: velocity::GNOME_46_WINDOW_MS,
@@ -524,6 +537,21 @@ impl Recognizer {
         }
     }
 
+    /// How far this gesture must get before it arms: a swipe's own arming
+    /// for its axis, `arm_progress` for every other shape.
+    fn arm_for(&self, index: usize) -> f32 {
+        let gesture = &self.definitions[index];
+        match (gesture.shape, gesture.direction) {
+            (GestureShape::Swipe, Some(Direction::Left | Direction::Right)) => {
+                self.scale.swipe_arm_progress_x
+            }
+            (GestureShape::Swipe, Some(Direction::Up | Direction::Down)) => {
+                self.scale.swipe_arm_progress_y
+            }
+            _ => self.scale.arm_progress,
+        }
+    }
+
     /// A swipe's speed at release along its own direction, as a multiple of
     /// its commit speed: positive onwards, negative back. `None` for a shape
     /// the speed rule does not apply to. Measured as GNOME measures it: over
@@ -760,8 +788,8 @@ impl Recognizer {
             // A motion mostly towards a gesture that is cooling down is that
             // gesture repeated, swallowed by its cooldown; it does not arm
             // whichever other direction it drifted in.
-            let armed = furthest.filter(|(_, progress)| {
-                *progress >= self.scale.arm_progress && *progress >= cooling_now
+            let armed = furthest.filter(|(index, progress)| {
+                *progress >= self.arm_for(*index) && *progress >= cooling_now
             });
             if let Some((index, progress)) = armed {
                 let gesture = &self.definitions[index];
@@ -917,8 +945,8 @@ impl Recognizer {
                     // The touch went towards a gesture that had just fired,
                     // further than towards anything it could still be: the
                     // cooldown is why nothing happened.
-                    let cooled = self.closest_cooling.filter(|(_, progress)| {
-                        *progress >= self.scale.arm_progress && *progress > nearest
+                    let cooled = self.closest_cooling.filter(|(index, progress)| {
+                        *progress >= self.arm_for(*index) && *progress > nearest
                     });
                     if let Some((index, _)) = cooled {
                         self.decide(TouchOutcome::InCooldown {
@@ -926,13 +954,13 @@ impl Recognizer {
                             gesture: Some(self.definitions[index].id.clone()),
                         });
                     } else {
+                        let arm = self
+                            .closest
+                            .map_or(self.scale.arm_progress, |(index, _)| self.arm_for(index));
                         let closest = self.closest.map(|(index, progress)| {
                             (self.definitions[index].id.clone(), progress)
                         });
-                        self.decide(TouchOutcome::NeverArmed {
-                            closest,
-                            arm: self.scale.arm_progress,
-                        });
+                        self.decide(TouchOutcome::NeverArmed { closest, arm });
                     }
                 }
             }
@@ -1427,10 +1455,14 @@ mod tests {
     #[test]
     fn a_quick_short_flick_commits_by_speed() {
         let mut recognizer = preset_recognizer();
-        let frames = synthetic::lift(synthetic::perform(
+        // 0.4 of a swipe in 32 ms, well over the commit speed.
+        let frames = synthetic::lift(synthetic::travel(
             &gesture("overview"),
+            0.0,
             0.4,
             RecognizerScale::default(),
+            4,
+            8,
         ));
         let events = recognizer.replay(&frames);
         assert_eq!(completed(&events), vec!["overview"]);
@@ -1765,7 +1797,8 @@ mod tests {
             }) => {
                 assert_eq!(*gesture, id("overview"));
                 assert!((*progress - 0.05).abs() < 1e-3, "{progress}");
-                assert!((*arm - 0.10).abs() < 1e-6);
+                // A swipe up or down arms at its own distance (ticket 131).
+                assert!((*arm - scale.swipe_arm_progress_y).abs() < 1e-6, "{arm}");
             }
             other => panic!("{other:?}"),
         }

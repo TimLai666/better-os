@@ -606,25 +606,23 @@ GUI or dependency compiles when the relevant command was not executed.
   normalized to a 1000 dpi device and, on a touchpad, scaled by
   `0.9 × TP_MAGIC_SLOWDOWN`, about 10.5 units to the millimetre (libinput
   1.25's `libinput.h` and `filter-touchpad.c`; Mutter 46 passes them on
-  unchanged). `ingest::EventScale` is about 1852 units to the pad across and
-  1389 down it, chosen from GNOME 46's own `swipeTracker.js` (a whole swipe
-  is 400 across and 300 down, and a slow one commits past half) so a slow
-  swipe commits at 200 and 150 units (≈ 19 and 14 mm), where GNOME's own
-  does; arming is 33 and 25. A swipe arms the direction that moved most,
-  as GNOME decides its own. None of it has been measured against a hand: on
-  the owner's pad 0.2.17's extension sent *accelerated* motion (a slow swipe
-  of 89 did nothing against a commit at 108, quick ones of 139–1038 worked),
-  which says only that acceleration was the fault. The journal's "gesture
-  ended" lines carry the travel in units, the progress reached and the
-  threshold needed; tune from them. As GNOME does (`swipeTracker.js`, 0.6
+  unchanged). A slow swipe commits at 105 units across and about 79 up or
+  down (≈ 10 and 7.5 mm, `ingest::SWIPE_COMMIT_UNITS_X`/`_Y`), about half of
+  where GNOME 46's own `swipeTracker.js` commits (a whole swipe is 400
+  across and 300 down, a slow one commits past half), chosen so every swipe
+  that worked for the owner on 0.2.17 still works: estimated from the
+  recorded accelerated totals, the slowest that worked were about 139 and
+  150 units and the one that did nothing about 89. Arming is kept apart, at
+  about 33 and 25 units (`SWIPE_ARM_UNITS_X`/`_Y`), and a swipe arms the
+  direction that moved most, as GNOME decides its own. As GNOME does (0.6
   units per ms over the 150 ms before the release), a swipe released moving
   on at that speed commits whatever its length and one released moving back
   at it cancels wherever it got to; `launcher-platform`'s recognizer has the
   same rule, and the two must agree (`touchpad_gestures::recognizer::
-  velocity`, ticket 131). Estimated from the owner's recorded totals (ticket
-  131's notes), the quick swipes stay committed under this rule, and two
-  slow ones that worked on 0.2.17 (about 139 and 153 units) fall short of a
-  200-unit commit; that is unverified until the journal shows them.
+  velocity`, ticket 131). None of it has been measured against a hand; the
+  next release's journal is to confirm it: its "gesture ended" lines carry
+  the travel in units, the progress reached, the threshold needed and the
+  release speed.
 - Write the security review the libinput gesture path needs, or record that it
   will not be written. ADR 0008 made it a precondition and ADR 0012 keeps it: a
   user-session process that can read the touchpad can read the keyboard, and
