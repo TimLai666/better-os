@@ -10,6 +10,8 @@ app-catalog-core.workspace = true
 # The installed thumbnailers' programs are found the way every desktop
 # entry's are (`HostProbe`, `try_exec_found`).
 app-catalog-platform.workspace = true
+# The sandbox's arguments and filters, shared with its launcher (ADR 0049).
+files-sandbox.workspace = true
 # The one `file://` spelling (better_core::uri).
 better-core.workspace = true
 thiserror.workspace = true

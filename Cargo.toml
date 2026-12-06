@@ -20,6 +20,7 @@ members = [
     "crates/files-platform",
     "crates/files-operations",
     "crates/files-preview",
+    "crates/files-sandbox",
     "crates/files-search",
     "crates/files-gui",
     "crates/git-core",
@@ -107,6 +108,7 @@ files-core = { path = "crates/files-core" }
 files-platform = { path = "crates/files-platform" }
 files-operations = { path = "crates/files-operations" }
 files-preview = { path = "crates/files-preview" }
+files-sandbox = { path = "crates/files-sandbox" }
 files-search = { path = "crates/files-search" }
 files-gui = { path = "crates/files-gui" }
 git-core = { path = "crates/git-core" }

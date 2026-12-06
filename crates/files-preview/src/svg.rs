@@ -285,10 +285,9 @@ pub fn run_helper(
     cancel: &CancelToken,
     limits: Limits,
 ) -> Result<Answer, PictureError> {
-    if sandbox::usable(bwrap).is_ok() {
+    if let Ok(route) = sandbox::route(bwrap) {
         let answer = run_once(
-            Confinement::Bubblewrap,
-            bwrap,
+            Some(&route),
             helper,
             arguments,
             input.clone(),
@@ -296,30 +295,26 @@ pub fn run_helper(
             cancel,
             limits,
         )?;
-        // bubblewrap's own failure to set the sandbox up, before the helper
-        // ran: its exit code 1 and its own words.
-        let setup_failed =
-            answer.status.code() == Some(1) && answer.said.trim_start().starts_with("bwrap:");
+        // bubblewrap's own failure to set the sandbox up, or the launcher's
+        // refusal, before the helper ran: their exit codes and their own
+        // words.
+        let setup_failed = (answer.status.code() == Some(1)
+            && answer.said.trim_start().starts_with("bwrap:"))
+            || (matches!(answer.status.code(), Some(64 | 65))
+                && answer
+                    .said
+                    .trim_start()
+                    .starts_with("better-files-sandbox:"));
         if !setup_failed {
             return Ok(answer);
         }
     }
-    run_once(
-        Confinement::LimitsOnly,
-        bwrap,
-        helper,
-        arguments,
-        input,
-        capacity,
-        cancel,
-        limits,
-    )
+    run_once(None, helper, arguments, input, capacity, cancel, limits)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_once(
-    confinement: Confinement,
-    bwrap: &Path,
+    route: Option<&sandbox::Route>,
     helper: &Path,
     arguments: &[String],
     input: Vec<u8>,
@@ -327,14 +322,18 @@ fn run_once(
     cancel: &CancelToken,
     limits: Limits,
 ) -> Result<Answer, PictureError> {
+    let confinement = match route {
+        Some(_) => Confinement::Bubblewrap,
+        None => Confinement::LimitsOnly,
+    };
     let mut started = sandbox::start(confinement, limits, |_folder, fd| {
-        let mut command = match confinement {
-            Confinement::Bubblewrap => {
-                let mut command = Command::new(bwrap);
-                command.args(sandbox::helper_arguments(helper, arguments, fd));
-                command
-            }
-            Confinement::LimitsOnly => {
+        let mut command = match route {
+            Some(route) => route.command(&sandbox::Request::Helper {
+                seccomp_fd: fd,
+                program: helper.to_path_buf(),
+                arguments: arguments.to_vec(),
+            }),
+            None => {
                 let mut command = Command::new(helper);
                 command.args(arguments).env_clear().current_dir("/");
                 command

@@ -121,6 +121,7 @@ cargo build --release \
     -p monitor-cli \
     -p launcher-gui \
     -p files-gui \
+    -p files-sandbox \
     -p defaults-core \
     -p git-gui \
     -p touchpad-gui \
@@ -234,7 +235,13 @@ write_autostart_override_postrm() {
     chmod 0755 "$staging_dir/DEBIAN/postrm"
 }
 PACKAGE_SYSTEM_FRAGMENT=""
-#   PACKAGE_ACTIVATION_NAME  a session bus name Better Defaults can make this
+#   PACKAGE_APPARMOR_PROFILE  the name of an AppArmor profile the package ships
+#                      under usr/lib/better-os/apparmor; its postinst installs
+#                      and loads it where AppArmor reads it, its prerm and
+#                      postrm unload and remove it (packaging/maintainer/
+#                      apparmor-sandbox.sh, ticket 331, ADR 0049)
+PACKAGE_APPARMOR_PROFILE=""
+  a session bus name Better Defaults can make this
 #                      package what the bus starts for (ADR 0041), with
 #   PACKAGE_ACTIVATION_EXEC  the exact Exec= line it writes; the postrm built
 #                      from packaging/maintainer/files-activation.sh removes
@@ -292,6 +299,7 @@ reset_package_inputs() {
     PACKAGE_ALWAYS_ON_UNITS=""
     PACKAGE_AUTOSTART_OVERRIDES=""
     PACKAGE_SYSTEM_FRAGMENT=""
+    PACKAGE_APPARMOR_PROFILE=""
     PACKAGE_ACTIVATION_NAME=""
     PACKAGE_ACTIVATION_EXEC=""
     PACKAGE_DAEMON_HANDOFF=0
@@ -429,6 +437,33 @@ write_user_unit_scripts() {
 # (packaging/maintainer/touchpad-scroll.sh) defines better_os_scroll_postinst,
 # _prerm, and _postrm, and the header below is its. A script the user-unit half
 # already wrote keeps what it has, and the fragment runs after it.
+# Appends the AppArmor fragment to the package's postinst, prerm and postrm.
+write_apparmor_fragment() {
+    local staging_dir="$1"
+    local profile="$2"
+    local script path
+    for script in postinst prerm postrm; do
+        path="$staging_dir/DEBIAN/$script"
+        if [[ ! -f "$path" ]]; then
+            printf '#!/bin/sh\nset -e\n' > "$path"
+            chmod 0755 "$path"
+        fi
+        {
+            printf '\n# Ticket 331, ADR 0049: the sandbox launcher'"'"'s AppArmor profile.\n'
+            printf "better_os_apparmor_source='/usr/lib/better-os/apparmor/%s'\n" "$profile"
+            printf "better_os_apparmor_profile='/etc/apparmor.d/%s'\n" "$profile"
+            printf "better_os_apparmor_cache='/var/cache/apparmor'\n"
+            printf "better_os_apparmor_name='%s'\n" "$profile"
+            printf "better_os_apparmor_parser='apparmor_parser'\n"
+            printf "better_os_aa_enabled='aa-enabled'\n\n"
+            cat "$ROOT_DIR/packaging/maintainer/apparmor-sandbox.sh"
+            printf '\n'
+            # shellcheck disable=SC2016 # expanded by the maintainer script
+            printf 'better_os_apparmor_%s "$@" || true\n' "$script"
+        } >> "$path"
+    done
+}
+
 write_system_fragment() {
     local staging_dir="$1"
     local fragment="$2"
@@ -632,6 +667,9 @@ make_package() {
     fi
     if [[ -n "$PACKAGE_SYSTEM_FRAGMENT" ]]; then
         write_system_fragment "$staging_dir" "$PACKAGE_SYSTEM_FRAGMENT"
+    fi
+    if [[ -n "$PACKAGE_APPARMOR_PROFILE" ]]; then
+        write_apparmor_fragment "$staging_dir" "$PACKAGE_APPARMOR_PROFILE"
     fi
 
     if ((PACKAGE_DAEMON_HANDOFF == 1)); then
@@ -1060,12 +1098,14 @@ make_package better-launcher \
 PACKAGE_BINARIES=(
     "better-files:usr/bin/better-files"
     "better-files-preview:usr/bin/better-files-preview"
+    "better-files-sandbox:usr/libexec/better-files/sandbox"
     "better-files-before-removal:usr/lib/better-os/before-removal/better-files"
     "better-files-before-removal:usr/lib/better-os/on-disable/better-files"
 )
 PACKAGE_DATA=(
     "packaging/files/io.betteros.Files.desktop:usr/share/applications/io.betteros.Files.desktop"
     "packaging/icons/better-files.svg:usr/share/icons/hicolor/scalable/apps/better-files.svg"
+    "packaging/apparmor/better-files-sandbox:usr/lib/better-os/apparmor/better-files-sandbox"
 )
 # udisks2 is a Recommends rather than a Depends: without it Better Files still
 # browses files, it just cannot mount or eject a device, and it says so instead
@@ -1083,6 +1123,9 @@ PACKAGE_DATA=(
 # thumbnailing depends on it.
 PACKAGE_DEPENDS=("$GRAPHICS_DEPENDS" "gstreamer1.0-plugins-base" "bubblewrap")
 PACKAGE_RECOMMENDS="udisks2"
+# The launcher's AppArmor profile (ticket 331, ADR 0049): installed and
+# loaded only where AppArmor reads it, removed and unloaded with the package.
+PACKAGE_APPARMOR_PROFILE="better-files-sandbox"
 # `defaults_platform::bus_activation::exec_for`'s line; verify-deb.sh and
 # `crates/defaults-platform` hold the two together.
 PACKAGE_ACTIVATION_NAME="org.freedesktop.FileManager1"

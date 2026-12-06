@@ -849,9 +849,16 @@ GUI or dependency compiles when the relevant command was not executed.
   `--better-files-draw-svg`, which both programs' `main` handle first), and
   GPUI's loader is never handed a file's SVG; the kit's own icons and
   desktop entries' `Icon=` paths still go through GPUI's `img()`. On stock Ubuntu 24.04 bubblewrap
-  cannot make the sandbox for Better Files (AppArmor's user-namespace
-  restriction, no profile); the pane says so, and shipping a profile like
-  Nautilus's is the owner's decision. Whether `better-files` recommends those thumbnailers is the
+  alone cannot make the sandbox (AppArmor's user-namespace restriction), so
+  every sandbox is made through the launcher
+  `/usr/libexec/better-files/sandbox` (crate `files-sandbox`), the one
+  program the `better-files-sandbox` AppArmor profile lets make a user
+  namespace (owner, 2026-12-06, ADR 0049); its security review is
+  `engineering/specs/files-sandbox-launcher-security.md`, and a change to
+  the launcher's requests, its arguments, the profile or its maintainer
+  scripts updates that review in the same commit. Widening the profile, or
+  giving Better Files itself one, needs a new ADR. Where neither the
+  launcher nor bubblewrap makes the sandbox, nothing runs unsandboxed. Whether `better-files` recommends those thumbnailers is the
   owner's decision. No real HEIC or RAW file has been through it on this
   machine; the path is tested with a stand-in thumbnailer, and a real AVIF
   went through `heif-thumbnailer`.

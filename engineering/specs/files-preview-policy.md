@@ -207,9 +207,9 @@ make a sandbox, nothing is run and the pane says the helper program's
 sandbox cannot start. The grid's thumbnails of videos, PDFs and other types
 run the same way.
 
-**Where bubblewrap cannot make the sandbox.** On a stock Ubuntu 24.04
-desktop it cannot, for Better Files as it ships: the `apparmor` package sets
-`kernel.apparmor_restrict_unprivileged_userns = 1`
+**Where bubblewrap cannot make the sandbox, and the launcher.** On a stock
+Ubuntu 24.04 desktop bubblewrap run directly cannot, for Better Files: the
+`apparmor` package sets `kernel.apparmor_restrict_unprivileged_userns = 1`
 (`/usr/lib/sysctl.d/10-apparmor.conf:14`) and confines a user namespace made
 by a program without its own profile with `unprivileged_userns`, which
 denies every capability (`/etc/apparmor.d/unprivileged_userns:8`); Ubuntu's
@@ -218,27 +218,34 @@ and `loupe` that allow `userns` (`profiles/apparmor.d/nautilus:7-8`) but
 none for `/usr/bin/bwrap`, and `bubblewrap` ships only a sysctl file for old
 Debian kernels. So bubblewrap fails at its first privileged step inside the
 namespace: the loopback (`bubblewrap.c:3048` in 0.9.0, "Failed
-RTM_NEWADDR"), and without `--unshare-net` the mount right after it
-(`bubblewrap.c:3080`). gnome-desktop's own arguments fail the same way; GNOME's
-thumbnails work there only because they run inside Nautilus or Loupe, whose
-profiles allow user namespaces. Zorin OS 18 lifts the restriction
-(`/etc/sysctl.d/20-apparmor-zorin.conf`), so the sandbox works there. Where
-it cannot be made, a probe that gives up after five seconds finds that once,
-nothing is run, the picture's place says the helper program's sandbox cannot
-start, and Better Files neither fails nor waits. Making it work on stock
-Ubuntu needs an AppArmor profile for Better Files like Nautilus's, which is
-the owner's decision (a security policy the package would install and
-load); until then HEIF, AVIF and RAW pictures, and the grid's thumbnailed
-types, are not previewed there.
+RTM_NEWADDR", which is how CI run 47623879404 failed), and without
+`--unshare-net` the mount right after it (`bubblewrap.c:3080`).
+gnome-desktop's own arguments fail the same way; GNOME's thumbnails work
+there only because they run inside Nautilus or Loupe, whose profiles allow
+user namespaces. Zorin OS 18 lifts the restriction
+(`/etc/sysctl.d/20-apparmor-zorin.conf`, from `zorin-os-default-settings`,
+sets 0), so bubblewrap works there directly. Ubuntu 22.04's AppArmor (3.0)
+does not restrict user namespaces at all.
 
-gnome-desktop also binds a GStreamer registry cache for video
-thumbnailers (`gnome-desktop-thumbnail-script.c:723-735`). Without one,
-`totem-video-thumbnailer` builds its registry in the private folder each
-time; measured here on a 320 × 240 WebM, a run took 0.32 s without a cache
-and 0.08 s with one (2026-12-06), far inside ten seconds, so no cache is
-bound: one would be a folder the sandbox writes and the next run reads.
-Its folder is on the host's disk, so each file there is held to 64 MiB but
-their number only by the time limit.
+The owner decided (2026-12-06, ADR 0049) that Better Files gets the same
+permission, contained: a launcher, `/usr/libexec/better-files/sandbox`, that
+accepts only Better Files' three sandboxes (probe, thumbnailer, helper),
+builds their bubblewrap arguments with the same code (`files_sandbox::args`)
+and runs `/usr/bin/bwrap`, and an AppArmor profile, `better-files-sandbox`,
+naming that path alone, `flags=(unconfined)` with `userns`, as Ubuntu's
+Nautilus and Loupe profiles are. The package's postinst installs the profile
+into `/etc/apparmor.d` and loads it only where the machine's AppArmor reads
+it (not on 22.04), and removal unloads and deletes it. What it grants, who
+can use it and what remains is
+`engineering/specs/files-sandbox-launcher-security.md`.
+
+Better Files tries the launcher where it is installed, then bubblewrap
+directly, with a probe that makes the same sandbox a real run does and
+gives up after five seconds. Where neither works (the profile not loaded,
+AppArmor absent, the launcher or bubblewrap failing), nothing is run, the
+picture's place says the helper program's sandbox cannot start, and Better
+Files neither fails nor waits; the drawing helper runs as a limited child
+confined by itself.
 
 The boundary that remains: the thumbnailer runs as the person, with the
 kernel's whole system-call surface but the calls above, and can read

@@ -1494,3 +1494,27 @@ fn measure_thousand_icons() {
         println!("{name}: 1000 icons in {:?}", started.elapsed());
     }
 }
+
+/// Where the launcher is installed but cannot make the sandbox (its profile
+/// not loaded, AppArmor absent), bubblewrap is tried directly; where neither
+/// can, nothing is run, with both reasons.
+#[test]
+fn a_launcher_that_cannot_make_the_sandbox_falls_back_and_never_runs_unsandboxed() {
+    use files_preview::sandbox::{Route, route_with};
+    let dir = tempfile::tempdir().unwrap();
+    let failing = dir.path().join("launcher-fails");
+    std::os::unix::fs::symlink("/bin/false", &failing).unwrap();
+    let missing_bwrap = dir.path().join("no-bwrap");
+    let neither = route_with(&missing_bwrap, Some(&failing));
+    assert!(
+        neither
+            .as_ref()
+            .is_err_and(|why| why.contains("launcher-fails") && why.contains("not installed")),
+        "{neither:?}"
+    );
+    require_sandbox!();
+    assert_eq!(
+        route_with(Path::new(files_preview::sandbox::BWRAP), Some(&failing)),
+        Ok(Route::Direct(PathBuf::from(files_preview::sandbox::BWRAP)))
+    );
+}

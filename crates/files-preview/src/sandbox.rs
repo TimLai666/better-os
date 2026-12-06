@@ -36,7 +36,6 @@
 //! Without bubblewrap nothing is run: the caller is told the sandbox is
 //! missing, in words.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -48,18 +47,18 @@ use std::time::{Duration, Instant};
 
 use crate::CancelToken;
 
-/// The bubblewrap the package depends on.
-pub const BWRAP: &str = "/usr/bin/bwrap";
+pub use files_sandbox::args::{
+    BWRAP, HELPER_INSIDE, INPUT_INSIDE, LAUNCHER, OUTPUT_INSIDE, helper_arguments, input_inside,
+    thumbnailer_arguments as arguments,
+};
+pub use files_sandbox::launcher::Request;
+pub use files_sandbox::seccomp::seccomp_program;
+pub(crate) use files_sandbox::seccomp::{BpfFilter, RET_ALLOW, RET_ERRNO, RET_KILL_PROCESS};
 
 /// The most address space a thumbnailer may map: enough for a
 /// 50-megapixel decode with a few threads' arenas, not enough to take the
 /// machine's memory.
 pub const ADDRESS_SPACE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
-
-/// Where the input file is seen inside the sandbox, before its extension.
-pub const INPUT_INSIDE: &str = "/input";
-/// Where the thumbnailer writes, inside the sandbox.
-pub const OUTPUT_INSIDE: &str = "/tmp/thumbnail.png";
 
 /// Why a sandboxed program did not produce a picture.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,39 +89,95 @@ pub const PROBE_DEADLINE: Duration = Duration::from_secs(5);
 /// mounting). The caller then says the sandbox cannot start, and runs
 /// nothing.
 pub fn usable(bwrap: &Path) -> Result<(), String> {
-    static SYSTEM: OnceLock<Result<(), String>> = OnceLock::new();
-    let probe = || {
-        if !bwrap.is_file() {
-            return Err(format!("{} is not installed", bwrap.display()));
-        }
-        // The same sandbox a real run makes (its own /proc and /dev, a new
-        // session, the seccomp filter), around `true`.
-        let mut started = start(
-            Confinement::Bubblewrap,
-            Limits {
-                wall: PROBE_DEADLINE,
-                ..THUMBNAILER_LIMITS
-            },
-            |_folder, fd| {
-                let mut words = base_arguments(fd);
-                words.extend(["--", "/usr/bin/true"].map(OsString::from));
+    route(bwrap).map(|_| ())
+}
+
+/// How a sandbox is made: through the launcher the package installs, which
+/// the `better-files-sandbox` AppArmor profile lets make a user namespace
+/// where they are restricted (ADR 0049), or with bubblewrap directly where
+/// they are not. Either way the arguments are `files_sandbox::args`'s.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Route {
+    Launcher(PathBuf),
+    Direct(PathBuf),
+}
+
+impl Route {
+    /// The command that makes the sandbox for `request`.
+    pub fn command(&self, request: &Request) -> Command {
+        match self {
+            Route::Launcher(launcher) => {
+                let mut command = Command::new(launcher);
+                command.args(request.launcher_arguments());
+                command
+            }
+            Route::Direct(bwrap) => {
                 let mut command = Command::new(bwrap);
+                command.args(request.bwrap_arguments());
                 command
-                    .args(words)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::piped());
-                command
-            },
-        )
-        .map_err(|_| format!("{} cannot be started", bwrap.display()))?;
-        settle(bwrap, &mut started.child, PROBE_DEADLINE)
-    };
-    if bwrap == Path::new(BWRAP) {
-        SYSTEM.get_or_init(probe).clone()
-    } else {
-        probe()
+            }
+        }
     }
+}
+
+/// The way this machine makes the sandbox, found once per process for the
+/// system's bubblewrap: the launcher first where it is installed, then
+/// bubblewrap itself; `Err` in words when neither can, and then nothing is
+/// run.
+pub fn route(bwrap: &Path) -> Result<Route, String> {
+    static SYSTEM: OnceLock<Result<Route, String>> = OnceLock::new();
+    if bwrap == Path::new(BWRAP) {
+        SYSTEM
+            .get_or_init(|| route_with(bwrap, Some(Path::new(LAUNCHER))))
+            .clone()
+    } else {
+        route_with(bwrap, None)
+    }
+}
+
+/// [`route`] with `launcher` in place of the installed one, uncached: for
+/// tests.
+pub fn route_with(bwrap: &Path, launcher: Option<&Path>) -> Result<Route, String> {
+    let mut reasons = Vec::new();
+    let candidates = launcher
+        .filter(|launcher| launcher.is_file())
+        .map(|launcher| Route::Launcher(launcher.to_path_buf()))
+        .into_iter()
+        .chain([Route::Direct(bwrap.to_path_buf())]);
+    for candidate in candidates {
+        match probe_route(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(why) => reasons.push(why),
+        }
+    }
+    Err(reasons.join("; "))
+}
+
+/// Makes the probe's sandbox through `route`, within [`PROBE_DEADLINE`].
+fn probe_route(route: &Route) -> Result<(), String> {
+    let program = match route {
+        Route::Launcher(path) | Route::Direct(path) => path.clone(),
+    };
+    if !program.is_file() {
+        return Err(format!("{} is not installed", program.display()));
+    }
+    let mut started = start(
+        Confinement::Bubblewrap,
+        Limits {
+            wall: PROBE_DEADLINE,
+            ..THUMBNAILER_LIMITS
+        },
+        |_folder, fd| {
+            let mut command = route.command(&Request::Probe { seccomp_fd: fd });
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            command
+        },
+    )
+    .map_err(|_| format!("{} cannot be started", program.display()))?;
+    settle(&program, &mut started.child, PROBE_DEADLINE)
 }
 
 /// Runs `command` and waits at most `deadline` for it to succeed: the
@@ -166,49 +221,6 @@ fn settle(name: &Path, child: &mut std::process::Child, deadline: Duration) -> R
     ))
 }
 
-/// The host's system folders, read-only, as gnome-desktop binds them.
-fn host_binds() -> Vec<String> {
-    let mut words: Vec<String> = ["--ro-bind", "/usr", "/usr"].map(String::from).to_vec();
-    for dir in ["bin", "lib64", "lib", "sbin"] {
-        let absolute = format!("/{dir}");
-        match fs::read_link(&absolute) {
-            Ok(target) => words.extend([
-                "--symlink".to_string(),
-                target.to_string_lossy().into_owned(),
-                absolute,
-            ]),
-            Err(_) if Path::new(&absolute).exists() => {
-                words.extend(["--ro-bind".to_string(), absolute.clone(), absolute])
-            }
-            Err(_) => {}
-        }
-    }
-    for path in [
-        "/etc/ld.so.cache",
-        "/var/cache/fontconfig",
-        "/etc/alternatives",
-    ] {
-        words.extend(["--ro-bind-try", path, path].map(String::from));
-    }
-    words
-}
-
-/// The name the input is seen under inside the sandbox: [`INPUT_INSIDE`]
-/// with the file's extension when it is a plain one, which some
-/// thumbnailers read the type from.
-pub fn input_inside(input: &Path) -> String {
-    let extension = input
-        .extension()
-        .map(|ext| ext.to_string_lossy().into_owned())
-        .filter(|ext| {
-            !ext.is_empty() && ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric())
-        });
-    match extension {
-        Some(ext) => format!("{INPUT_INSIDE}.{ext}"),
-        None => INPUT_INSIDE.to_string(),
-    }
-}
-
 /// What one sandboxed or limited program may spend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
@@ -233,90 +245,6 @@ pub const THUMBNAILER_LIMITS: Limits = Limits {
     file_size: 64 * 1024 * 1024,
     wall: Duration::from_secs(10),
 };
-
-/// The sandbox's fixed part: the host's system folders read-only, every
-/// namespace unshared, a cleared environment, and the seccomp filter from
-/// `seccomp_fd`.
-fn base_arguments(seccomp_fd: i32) -> Vec<OsString> {
-    let mut words: Vec<OsString> = host_binds().into_iter().map(OsString::from).collect();
-    words.extend(
-        [
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--chdir",
-            "/",
-            "--unshare-all",
-            "--die-with-parent",
-            "--new-session",
-            "--clearenv",
-            "--setenv",
-            "PATH",
-            "/usr/bin:/bin",
-            "--setenv",
-            "HOME",
-            "/tmp",
-            "--setenv",
-            "LC_ALL",
-            "C.UTF-8",
-            "--setenv",
-            "GIO_USE_VFS",
-            "local",
-        ]
-        .map(OsString::from),
-    );
-    words.extend([
-        OsString::from("--seccomp"),
-        OsString::from(seccomp_fd.to_string()),
-    ]);
-    words
-}
-
-/// bubblewrap's arguments for running `program` (words already filled in
-/// with the inside paths) on `input`, writing into `output_dir`, with the
-/// seccomp filter read from file descriptor `seccomp_fd`. Paths are passed as
-/// they are, not as text: a file whose name is not UTF-8 is still that file.
-pub fn arguments(
-    program: &[String],
-    input: &Path,
-    output_dir: &Path,
-    seccomp_fd: i32,
-) -> Vec<OsString> {
-    let mut words = base_arguments(seccomp_fd);
-    words.extend([
-        OsString::from("--bind"),
-        output_dir.as_os_str().to_owned(),
-        OsString::from("/tmp"),
-        OsString::from("--ro-bind"),
-        input.as_os_str().to_owned(),
-        OsString::from(input_inside(input)),
-        OsString::from("--"),
-    ]);
-    words.extend(program.iter().map(OsString::from));
-    words
-}
-
-/// Where a helper program is seen inside the sandbox.
-pub const HELPER_INSIDE: &str = "/helper";
-
-/// bubblewrap's arguments for running `helper` (bound read-only at
-/// [`HELPER_INSIDE`]) with `arguments`, with a private, empty `/tmp` it may
-/// not grow past its file limit.
-pub fn helper_arguments(helper: &Path, arguments: &[String], seccomp_fd: i32) -> Vec<OsString> {
-    let mut words = base_arguments(seccomp_fd);
-    words.extend([
-        OsString::from("--tmpfs"),
-        OsString::from("/tmp"),
-        OsString::from("--ro-bind"),
-        helper.as_os_str().to_owned(),
-        OsString::from(HELPER_INSIDE),
-        OsString::from("--"),
-        OsString::from(HELPER_INSIDE),
-    ]);
-    words.extend(arguments.iter().map(OsString::from));
-    words
-}
 
 /// A started program and what must live as long as it does.
 pub struct Started {
@@ -487,7 +415,7 @@ pub fn run(
     limit: Duration,
     cancel: Option<&CancelToken>,
 ) -> Result<(tempfile::TempDir, PathBuf), RunError> {
-    usable(bwrap).map_err(RunError::NoSandbox)?;
+    let route = route(bwrap).map_err(RunError::NoSandbox)?;
     if program.is_empty() {
         return Err(RunError::Failed);
     }
@@ -496,11 +424,20 @@ pub fn run(
         ..THUMBNAILER_LIMITS
     };
     let mut started = start(Confinement::Bubblewrap, limits, |folder, fd| {
+        // The only place it may write: private, as the launcher requires.
         let output_dir = folder.join("out");
         let _ = fs::create_dir(&output_dir);
-        let mut command = Command::new(bwrap);
+        let _ = fs::set_permissions(
+            &output_dir,
+            <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+        );
+        let mut command = route.command(&Request::Thumbnailer {
+            seccomp_fd: fd,
+            input: input.to_path_buf(),
+            output_dir,
+            program: program.to_vec(),
+        });
         command
-            .args(arguments(program, input, &output_dir, fd))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -517,187 +454,4 @@ pub fn run(
         Ok(meta) if meta.file_type().is_file() => Ok((started.folder, picture)),
         _ => Err(RunError::Failed),
     }
-}
-
-// --- seccomp ----------------------------------------------------------------
-
-const BPF_LD_W_ABS: u16 = 0x20;
-const BPF_JEQ_K: u16 = 0x15;
-const BPF_JGE_K: u16 = 0x35;
-const BPF_JSET_K: u16 = 0x45;
-const BPF_RET_K: u16 = 0x06;
-pub(crate) const RET_ALLOW: u32 = 0x7fff_0000;
-pub(crate) const RET_KILL_PROCESS: u32 = 0x8000_0000;
-pub(crate) const RET_ERRNO: u32 = 0x0005_0000;
-
-#[cfg(target_arch = "x86_64")]
-const AUDIT_ARCH: u32 = 0xC000_003E;
-#[cfg(target_arch = "aarch64")]
-const AUDIT_ARCH: u32 = 0xC000_00B7;
-
-/// Offsets into `struct seccomp_data`.
-const NR: u32 = 0;
-const ARCH: u32 = 4;
-const fn arg_low(index: u32) -> u32 {
-    16 + 8 * index
-}
-
-/// The calls that answer EPERM whatever their arguments
-/// (gnome-desktop-thumbnail-script.c 365-395, 440-443, 556).
-fn denied() -> Vec<i64> {
-    let mut calls = vec![
-        libc::SYS_syslog,
-        libc::SYS_acct,
-        libc::SYS_quotactl,
-        libc::SYS_add_key,
-        libc::SYS_keyctl,
-        libc::SYS_request_key,
-        libc::SYS_move_pages,
-        libc::SYS_mbind,
-        libc::SYS_get_mempolicy,
-        libc::SYS_set_mempolicy,
-        libc::SYS_migrate_pages,
-        libc::SYS_unshare,
-        libc::SYS_setns,
-        libc::SYS_mount,
-        libc::SYS_umount2,
-        libc::SYS_pivot_root,
-        libc::SYS_chroot,
-        libc::SYS_perf_event_open,
-        libc::SYS_ptrace,
-    ];
-    #[cfg(target_arch = "x86_64")]
-    calls.extend([libc::SYS_uselib, libc::SYS_modify_ldt]);
-    calls
-}
-
-/// The calls that answer ENOSYS, so a program falls back to an older one
-/// the filter can see into (416-428).
-fn not_implemented() -> Vec<i64> {
-    vec![
-        libc::SYS_clone3,
-        libc::SYS_open_tree,
-        libc::SYS_move_mount,
-        libc::SYS_fsopen,
-        libc::SYS_fsconfig,
-        libc::SYS_fsmount,
-        libc::SYS_fspick,
-        libc::SYS_mount_setattr,
-    ]
-}
-
-/// The socket families that may be made (450-458).
-const SOCKET_FAMILIES: [u32; 5] = [
-    libc::AF_UNSPEC as u32,
-    libc::AF_UNIX as u32,
-    libc::AF_INET as u32,
-    libc::AF_INET6 as u32,
-    libc::AF_NETLINK as u32,
-];
-
-/// A classic BPF program for seccomp, built one comparison at a time.
-pub(crate) struct BpfFilter(Vec<(u16, u8, u8, u32)>);
-
-/// The private name the filters below use.
-type Filter = BpfFilter;
-
-impl BpfFilter {
-    pub(crate) fn new() -> Self {
-        Self(Vec::new())
-    }
-    fn load(&mut self, offset: u32) {
-        self.0.push((BPF_LD_W_ABS, 0, 0, offset));
-    }
-    pub(crate) fn ret(&mut self, value: u32) {
-        self.0.push((BPF_RET_K, 0, 0, value));
-    }
-    /// If the accumulator is `k`, return `value`; else go on.
-    fn when_equal_return(&mut self, k: u32, value: u32) {
-        self.0.push((BPF_JEQ_K, 0, 1, k));
-        self.ret(value);
-    }
-    /// Ends the process on another architecture's call table (and, on
-    /// x86-64, refuses the x32 table), then loads the call number.
-    pub(crate) fn require_native_architecture(&mut self) {
-        self.load(ARCH);
-        self.0.push((BPF_JEQ_K, 1, 0, AUDIT_ARCH));
-        self.ret(RET_KILL_PROCESS);
-        self.load(NR);
-        #[cfg(target_arch = "x86_64")]
-        {
-            self.0.push((BPF_JGE_K, 0, 1, 0x4000_0000));
-            self.ret(RET_ERRNO | libc::ENOSYS as u32);
-        }
-    }
-    /// With the call number loaded: if it is `call`, return `value`.
-    pub(crate) fn when_call_return(&mut self, call: i64, value: u32) {
-        self.when_equal_return(call as u32, value);
-    }
-    /// The program as the bytes of a `struct sock_filter` array.
-    pub(crate) fn bytes(&self) -> Vec<u8> {
-        self.0
-            .iter()
-            .flat_map(|(code, jt, jf, k)| {
-                let mut bytes = Vec::with_capacity(8);
-                bytes.extend_from_slice(&code.to_ne_bytes());
-                bytes.push(*jt);
-                bytes.push(*jf);
-                bytes.extend_from_slice(&k.to_ne_bytes());
-                bytes
-            })
-            .collect()
-    }
-}
-
-/// The filter as the bytes of a `struct sock_filter` array, which bubblewrap
-/// reads from `--seccomp FD`.
-pub fn seccomp_program() -> Vec<u8> {
-    let mut filter = Filter::new();
-    // Another architecture's call table is not this one: end the process.
-    // The x32 table shares the architecture and sets bit 30.
-    filter.require_native_architecture();
-    for call in denied() {
-        filter.when_equal_return(call as u32, RET_ERRNO | libc::EPERM as u32);
-    }
-    for call in not_implemented() {
-        filter.when_equal_return(call as u32, RET_ERRNO | libc::ENOSYS as u32);
-    }
-    // personality: only plain Linux (442).
-    filter
-        .0
-        .push((BPF_JEQ_K, 0, 4, libc::SYS_personality as u32));
-    filter.load(arg_low(0));
-    filter.when_equal_return(0, RET_ALLOW);
-    filter.ret(RET_ERRNO | libc::EPERM as u32);
-    filter.load(NR);
-    // clone with CLONE_NEWUSER (399-402): the flags are the first argument
-    // on both architectures built.
-    filter.0.push((BPF_JEQ_K, 0, 3, libc::SYS_clone as u32));
-    filter.load(arg_low(0));
-    filter
-        .0
-        .push((BPF_JSET_K, 0, 1, libc::CLONE_NEWUSER as u32));
-    filter.ret(RET_ERRNO | libc::EPERM as u32);
-    filter.load(NR);
-    // ioctl TIOCSTI and TIOCLINUX (406-410).
-    filter.0.push((BPF_JEQ_K, 0, 5, libc::SYS_ioctl as u32));
-    filter.load(arg_low(1));
-    filter.when_equal_return(libc::TIOCSTI as u32, RET_ERRNO | libc::EPERM as u32);
-    filter.when_equal_return(libc::TIOCLINUX as u32, RET_ERRNO | libc::EPERM as u32);
-    filter.load(NR);
-    // socket: only the families above (594-613).
-    let families = SOCKET_FAMILIES.len() as u8;
-    filter
-        .0
-        .push((BPF_JEQ_K, 0, families + 2, libc::SYS_socket as u32));
-    filter.load(arg_low(0));
-    for (index, family) in SOCKET_FAMILIES.iter().enumerate() {
-        // Equal: jump over the remaining comparisons and the refusal to the
-        // final allow.
-        let skip = (SOCKET_FAMILIES.len() - index) as u8;
-        filter.0.push((BPF_JEQ_K, skip, 0, *family));
-    }
-    filter.ret(RET_ERRNO | libc::EAFNOSUPPORT as u32);
-    filter.ret(RET_ALLOW);
-    filter.bytes()
 }

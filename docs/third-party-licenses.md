@@ -10,11 +10,11 @@ It does not replace the license text supplied by each upstream project.
 ## Review summary
 
 - Root project license: `GPL-3.0-or-later`.
-- Resolved Cargo packages: 988.
-- Packages with an SPDX license expression: 986.
+- Resolved Cargo packages: 989.
+- Packages with an SPDX license expression: 987.
 - Packages with only a license-file field: 0.
 - Packages without package-level license metadata: 2.
-- `Cargo.lock` SHA-256: `8458d4ac9816d93ebffb48d1922d3aee832a6e82fcbf13945a4e8d51da0c65fd`.
+- `Cargo.lock` SHA-256: `9e112764ee4eaf3f038650b05ed399bbc5d9ab6b4c86ed7536d12eb0483b0ad3`.
 
 The 2 package(s) without package-level license metadata are
 listed separately below. Their pinned upstream checkout contains both
@@ -28,7 +28,7 @@ source of truth for those packages.
 | `MIT OR Apache-2.0` | 424 |
 | `MIT` | 203 |
 | `Apache-2.0 OR MIT` | 79 |
-| `GPL-3.0-or-later` | 76 |
+| `GPL-3.0-or-later` | 77 |
 | `MIT/Apache-2.0` | 41 |
 | `Apache-2.0` | 32 |
 | `Unicode-3.0` | 18 |
@@ -99,6 +99,7 @@ Better OS does not relicense or silently select a different expression.
 | `files-operations` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `files-platform` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `files-preview` | `0.2.17` | `GPL-3.0-or-later` | workspace |
+| `files-sandbox` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `files-search` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `fluent-gallery` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `git-core` | `0.2.17` | `GPL-3.0-or-later` | workspace |
@@ -396,6 +397,7 @@ keeps its own license.
 | `files-operations` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `files-platform` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `files-preview` | `0.2.17` | `GPL-3.0-or-later` | workspace |
+| `files-sandbox` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `files-search` | `0.2.17` | `GPL-3.0-or-later` | workspace |
 | `filetime` | `0.2.29` | `MIT/Apache-2.0` | [crates.io](https://crates.io/crates/filetime/0.2.29) |
 | `find-msvc-tools` | `0.1.9` | `MIT OR Apache-2.0` | [crates.io](https://crates.io/crates/find-msvc-tools/0.1.9) |

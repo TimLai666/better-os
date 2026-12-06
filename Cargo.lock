@@ -2276,6 +2276,7 @@ dependencies = [
  "app-catalog-core",
  "app-catalog-platform",
  "better-core",
+ "files-sandbox",
  "flate2",
  "gstreamer",
  "gstreamer-app",
@@ -2292,6 +2293,15 @@ dependencies = [
  "test-prerequisites",
  "thiserror 2.0.19",
  "zip",
+]
+
+[[package]]
+name = "files-sandbox"
+version = "0.2.17"
+dependencies = [
+ "libc",
+ "tempfile",
+ "test-prerequisites",
 ]
 
 [[package]]

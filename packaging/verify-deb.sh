@@ -63,6 +63,7 @@ required_executables() {
             printf '%s\n' \
                 usr/bin/better-files \
                 usr/bin/better-files-preview \
+                usr/libexec/better-files/sandbox \
                 usr/lib/better-os/before-removal/better-files \
                 usr/lib/better-os/on-disable/better-files
             ;;
@@ -116,7 +117,8 @@ required_data_files() {
         better-files)
             printf '%s\n' \
                 usr/share/applications/io.betteros.Files.desktop \
-                usr/share/icons/hicolor/scalable/apps/better-files.svg
+                usr/share/icons/hicolor/scalable/apps/better-files.svg \
+                usr/lib/better-os/apparmor/better-files-sandbox
             ;;
         better-git)
             printf '%s\n' \
@@ -563,6 +565,22 @@ for package_name in \
                     exit 1
                 fi
             done
+            # Ticket 331, ADR 0049: the AppArmor profile names the launcher
+            # alone and grants it `userns` and nothing beyond Ubuntu's own
+            # unconfined profiles; nothing else of the package is in /etc.
+            profile="$extract_dir/usr/lib/better-os/apparmor/better-files-sandbox"
+            grep -qx 'profile better-files-sandbox /usr/libexec/better-files/sandbox flags=(unconfined) {' "$profile" || {
+                printf 'The sandbox profile does not name the launcher alone\n' >&2
+                exit 1
+            }
+            if [ "$(grep -cvE '^[[:space:]]*(#.*)?$' "$profile")" != 6 ] || ! grep -qx '  userns,' "$profile"; then
+                printf 'The sandbox profile grants more than userns\n' >&2
+                exit 1
+            fi
+            if find "$extract_dir/etc" -type f 2>/dev/null | grep -q .; then
+                printf 'Better Files ships a file in /etc; its profile is installed by its postinst\n' >&2
+                exit 1
+            fi
             # Ticket 129: removal by any means takes the user-level activation
             # file Better Defaults wrote out of every account.
             control="$WORK_DIR/better-files.control"
@@ -579,6 +597,16 @@ for package_name in \
                 printf 'The Better Files postrm does not remove its activation file\n' >&2
                 exit 1
             }
+            # The profile is installed and loaded, unloaded, and removed by
+            # the package's own scripts (ticket 331, ADR 0049).
+            for script in postinst prerm postrm; do
+                sh -n "$control/$script" &&
+                    grep -qxF "better_os_apparmor_profile='/etc/apparmor.d/better-files-sandbox'" "$control/$script" &&
+                    grep -qxF "better_os_apparmor_$script \"\$@\" || true" "$control/$script" || {
+                    printf 'The Better Files %s does not handle its AppArmor profile\n' "$script" >&2
+                    exit 1
+                }
+            done
             ;;
         better-git)
             grep -q '^Exec=better-git$' \
