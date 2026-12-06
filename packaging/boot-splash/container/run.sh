@@ -20,6 +20,7 @@ if ((${#packages[@]} != 1)); then
 fi
 
 NAME=""
+# shellcheck disable=SC2317 # called by the EXIT trap
 cleanup() {
     if [[ -n "$NAME" ]]; then
         docker rm -f "$NAME" >/dev/null 2>&1 || true
@@ -44,10 +45,15 @@ run_check() {
     done
     docker cp "${packages[0]}" "$NAME:/opt/better-boot-splash.deb"
     docker cp "$HERE/$script" "$NAME:/check.sh"
-    docker exec -e BETTER_OS_E2E_CONTAINER=1 "$NAME" bash /check.sh /opt/better-boot-splash.deb
+    local status=0
+    docker exec -e BETTER_OS_E2E_CONTAINER=1 "$NAME" bash /check.sh /opt/better-boot-splash.deb || status=$?
     docker rm -f "$NAME" >/dev/null 2>&1 || true
     NAME=""
+    return "$status"
 }
 
-run_check with-plymouth 1 check.sh
-run_check fresh 0 check-fresh.sh
+# Both run, so the probe without plymouth reports even when the first fails.
+failed=0
+run_check with-plymouth 1 check.sh || failed=1
+run_check fresh 0 check-fresh.sh || failed=1
+exit "$failed"

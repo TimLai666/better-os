@@ -11,7 +11,14 @@
 #
 # It changes the alternatives and the initramfs of the machine it runs on, so
 # it refuses to run anywhere but that container.
-set -euo pipefail
+set -Eeuo pipefail
+# A step that stops the check says which one, instead of ending it silently.
+# shellcheck disable=SC2317 # called by the ERR trap
+on_error() {
+    local rc=$?
+    printf 'FAIL: line %s stopped the check: %s (exit %s)\n' "${BASH_LINENO[0]}" "$BASH_COMMAND" "$rc" >&2
+}
+trap on_error ERR
 
 if [[ "${BETTER_OS_E2E_CONTAINER:-}" != 1 ]]; then
     printf 'This check changes the boot splash and the initramfs; run it through run.sh\n' >&2
@@ -70,7 +77,13 @@ sed 's/^Name=.*/Name=Stand-in at 210/' "$THEMES/spinner/spinner.plymouth" > "$ST
 update-alternatives --install "$THEMES/default.plymouth" default.plymouth "$STANDIN" 210 >/dev/null
 update-initramfs -u -k all >/dev/null 2>&1
 
-themes_in() { lsinitramfs "/boot/initrd.img-$1" | grep 'usr/share/plymouth/themes' | sort; }
+# An initramfs with no theme lists nothing; the checks below say what is
+# missing rather than stopping here.
+themes_in() {
+    local listing
+    listing="$(lsinitramfs "/boot/initrd.img-$1")"
+    { grep 'usr/share/plymouth/themes' <<<"$listing" || true; } | sort
+}
 modules_in() { lsinitramfs "/boot/initrd.img-$1" | grep -c '\.ko' || true; }
 default_in() {
     local dir="$WORK/unpacked-$1"
@@ -91,8 +104,11 @@ snapshot() {
     fail "before install: $(selected)"
 snapshot before
 
-# Install the way Better Manager does: apt inside the daemon's sandbox.
-as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install.log" 2>&1 &&
+# Install the way Better Manager does: apt inside the daemon's sandbox. The
+# container has no network, so nothing is downloaded; apt-get's --no-download
+# would hand dpkg the package's bare file name, which it refuses ("Pathname
+# to install is not absolute").
+as_daemon apt-get install -y "$DEB" >"$WORK/install.log" 2>&1 &&
     pass 'apt installs the package from inside the daemon-like sandbox' ||
     { cat "$WORK/install.log" >&2; fail 'the install failed'; }
 [[ "$(selected)" == "$OURS" ]] && pass 'the Better OS splash is the selected alternative' ||
@@ -124,7 +140,7 @@ done
 # rebuilds nothing.
 snapshot installed
 sleep 1
-as_daemon apt-get install -y --reinstall --no-download "$DEB" >"$WORK/reinstall.log" 2>&1 &&
+as_daemon apt-get install -y --reinstall "$DEB" >"$WORK/reinstall.log" 2>&1 &&
     pass 'apt reinstalls the package' || { cat "$WORK/reinstall.log" >&2; fail 'the reinstall failed'; }
 for kernel in "${KERNELS[@]}"; do
     [[ "$(stat -c %Y "/boot/initrd.img-$kernel")" == "$(cat "$WORK/installed-$kernel.mtime")" ]] &&
@@ -155,7 +171,7 @@ done
 # The person chose the Better OS theme by hand (manual mode), then removes
 # the package: the alternative falls back to the best remaining candidate in
 # automatic mode, and every initramfs follows.
-as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install-ours.log" 2>&1 ||
+as_daemon apt-get install -y "$DEB" >"$WORK/install-ours.log" 2>&1 ||
     { cat "$WORK/install-ours.log" >&2; fail 'the install before choosing by hand failed'; }
 update-alternatives --set default.plymouth "$OURS" >/dev/null
 [[ "$(status)" == manual ]] && pass 'the Better OS theme is chosen by hand' || fail "status: $(status)"
@@ -171,7 +187,7 @@ done
 
 # A removal whose rebuild fails still removes the package, warns with the
 # command to run, and leaves the old initramfs in place.
-as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install-fail.log" 2>&1 ||
+as_daemon apt-get install -y "$DEB" >"$WORK/install-fail.log" 2>&1 ||
     { cat "$WORK/install-fail.log" >&2; fail 'the install before the failing rebuild failed'; }
 snapshot failing
 mkdir -p /usr/local/sbin
@@ -199,7 +215,7 @@ update-alternatives --set default.plymouth "$BGRT" >/dev/null
 update-initramfs -u -k all >/dev/null 2>&1
 snapshot manual
 sleep 1
-as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install-manual.log" 2>&1 ||
+as_daemon apt-get install -y "$DEB" >"$WORK/install-manual.log" 2>&1 ||
     { cat "$WORK/install-manual.log" >&2; fail 'the install in manual mode failed'; }
 [[ "$(selected)" == "$BGRT" && "$(status)" == manual ]] &&
     pass 'a manual choice survives the install' || fail "manual install: $(selected) $(status)"

@@ -20,7 +20,14 @@
 # initramfs fails the check.
 #
 #   check-fresh.sh /opt/better-boot-splash.deb
-set -euo pipefail
+set -Eeuo pipefail
+# A step that stops the check says which one, instead of ending it silently.
+# shellcheck disable=SC2317 # called by the ERR trap
+on_error() {
+    local rc=$?
+    printf 'FAIL: line %s stopped the check: %s (exit %s)\n' "${BASH_LINENO[0]}" "$BASH_COMMAND" "$rc" >&2
+}
+trap on_error ERR
 
 if [[ "${BETTER_OS_E2E_CONTAINER:-}" != 1 ]]; then
     printf 'This check installs plymouth and rebuilds the initramfs; run it through run.sh\n' >&2
@@ -54,7 +61,7 @@ for initrd in /boot/initrd.img-*; do
     printf 'before: %s has %s modules\n' "$initrd" "${before[$initrd]}"
 done
 
-as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install.log" 2>&1 &&
+as_daemon apt-get install -y "$DEB" >"$WORK/install.log" 2>&1 &&
     pass 'apt installs the package and plymouth from inside the daemon-like sandbox' ||
     { cat "$WORK/install.log" >&2; fail 'the install failed'; }
 grep -E 'update-initramfs|initramfs|W: ' "$WORK/install.log" | sed 's/^/  log: /' || true
