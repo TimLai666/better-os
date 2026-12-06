@@ -404,6 +404,25 @@ pub fn safe_subdirectory(entry: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// The file of the running distribution's own logo (ticket 330): the icon
+/// os-release's `LOGO=` names (`zorin-logo`, `ubuntu-logo`), which
+/// os-release(5) defines as an icon theme name. It is looked up where a
+/// distribution ships one: the icon theme's applications directories and
+/// `pixmaps` (Zorin OS's `/usr/share/pixmaps/zorin-logo.svg`), then its
+/// `places` directories (`distributor-logo`). A value that is a path, or a
+/// name nothing has, is no logo: the caller draws its neutral picture,
+/// never another system's mark.
+pub fn distribution_logo(logo: Option<&str>, search: &IconSearch) -> Option<PathBuf> {
+    let name = logo?.trim();
+    if name.is_empty() || !valid_name(name) || name.starts_with('.') {
+        return None;
+    }
+    search
+        .resolve(name)
+        .or_else(|| search.resolve_in("places", name))
+        .filter(|path| acceptable_icon_file(path))
+}
+
 /// A plain file name: no separator, and not `.` or `..`.
 fn valid_name(name: &str) -> bool {
     !(name.contains('/') || name.contains('\\') || name == "." || name == "..")

@@ -709,6 +709,18 @@ impl FilesApp {
                 }
             }
             (MenuCommand::Eject, Some(NavTarget::Drive(key))) => self.session.eject_drive(key),
+            (MenuCommand::Unmount, Some(NavTarget::Drive(key))) => self.session.unmount_drive(key),
+            (MenuCommand::Unmount, Some(NavTarget::Device(device))) => {
+                if let Some(key) = self
+                    .session
+                    .drives()
+                    .iter()
+                    .find(|drive| crate::drives::is_device(drive, device))
+                    .map(|drive| drive.key.clone())
+                {
+                    self.session.unmount_drive(&key);
+                }
+            }
             (MenuCommand::Mount, Some(NavTarget::Drive(key))) => {
                 self.session.open_drive(key);
             }

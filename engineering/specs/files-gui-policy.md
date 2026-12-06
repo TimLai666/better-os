@@ -94,6 +94,23 @@ system, the drive is "System drive" / 「系統磁碟」, never a guessed
 distribution. Every other drive keeps its label, or is named by its size;
 another Linux install on another partition is not looked into.
 
+**Its picture is its own system's** (owner's report of 2026-11-22, ticket
+330). The running system's drive is drawn as a drive with the running
+distribution's own logo above it: the icon its os-release names in `LOGO=`
+(`zorin-logo` on Zorin OS, read only by `better_core::host`), looked up by
+the shared icon theme rule (`better_core::icon_theme::distribution_logo`:
+the theme's application directories and `pixmaps`, then its `places`). When
+os-release names no logo, names a path rather than an icon, or no theme has
+it, the drive is the neutral system drive: a drive under a small screen, no
+company's mark. Both windows ask `better_ui::icon_set::system_logo` and draw
+`Glyph::SystemDrive`, in Better Files' sidebar and This PC tiles and in
+Better Manager's Drives section. No other drive is given a logo: a partition
+holding another operating system (Windows beside Linux) is a plain internal
+drive. No Better OS picture may carry another company's mark or a lookalike
+of one; `icon_set::tests::no_object_carries_a_four_pane_window_mark` refuses
+the four-pane window block that 0.2.16 to 0.2.17 drew on the system drive
+and, in four colours, on the apps picture.
+
 `drive_mounts::listing::Drive::naming` decides the name, so the sidebar, the
 This PC tiles, the path bar's root crumb (which opens `/`), search's "in …"
 at `/`, the drive's dialogs and notices, and Better Manager's Drives section
@@ -126,8 +143,11 @@ UDisks2's devices.
   `/srv`, `/opt`, `/nix`, `/var/lib/docker`, `/tmp`, a live medium), holds
   swap in use (a partition, or the filesystem a swap file is on), or is named
   by an `/etc/fstab` line outside Better OS's own block or by the `What=`
-  of a mount or automount unit under `/etc/systemd/system` or
-  `/run/systemd/system` (a quoted tag, `UUID="…"`, and the
+  of a mount or automount unit under `/etc/systemd/system`,
+  `/run/systemd/system`, or the generators' `/run/systemd/generator`,
+  `generator.early` and `generator.late` (a gpt-auto `/efi` or `/boot`
+  automount that has not fired yet; units under `/mnt/better-os`, which
+  systemd makes of Better OS's own fstab block, are not counted) (a quoted tag, `UUID="…"`, and the
   `/dev/disk/by-*` forms count the same). A ZFS dataset holds
   the drives UDisks2 reports as `zfs_member` of its pool; a bcachefs mount
   holds every member it names; a mount whose source UDisks2 does not know
@@ -136,6 +156,40 @@ UDisks2's devices.
 - A drive is **free** only when the mount table was read, every held mount
   and swap was traced to a drive, and this drive is not one of them.
   Anything else is **unknown**, and unknown is treated as held.
+- **A disk and a filesystem are two answers** (ticket 330, owner's report of
+  2026-11-22). Everything above is about the **disk**: whether it may be
+  ejected, powered off, formatted or written an image to, which is refused
+  when anything on it is held (`SystemDrives::of_drive`, the listing's
+  `system_use`). Whether one **filesystem** may be unmounted, and whether its
+  "Mount automatically" is the person's, asks only what the running system
+  uses that filesystem for (`SystemDrives::of_volume`, the listing's
+  `volume_use`): held when it is mounted outside a person's media folders
+  (`/`, `/boot`, `/boot/efi`, `/usr`, `/var`, `/home`, …), is swap in use,
+  is an unlocked container or LVM physical volume one of those is on, or is
+  named by an fstab line outside Better OS's block; free otherwise, and
+  unknown when something was not traced. Windows' partition on the disk Linux
+  runs from is on a held disk and is itself free: it is never ejected or
+  formatted from here, it can be unmounted, and its automatic mounting is the
+  person's choice, as it was before 0.2.17. The EFI system partition,
+  Microsoft's reserved partition and recovery partitions (Windows', a
+  vendor's such as `MYASUS`) stay unlisted by their partition type
+  (`HIDDEN_PARTITION_TYPES`) as before.
+- Better Files' menu for a partition that is free on a held disk offers
+  **Unmount** (when it is mounted where the desktop mounts on demand, not at
+  `/` and not under `/mnt/better-os`, which its choice owns) and neither
+  Eject nor Format, and says: "Something on the same disk is in the running
+  system's use, so the disk can't be ejected or formatted." /
+  「同一顆磁碟上有系統正在使用的東西，所以不能退出或格式化這顆磁碟。」, whatever
+  holds the disk (the running system, a system folder, swap, another
+  partition's fstab line, or a use that cannot be told). The rule for
+  unmounting on its own is one predicate, `drive_mounts::choice::unmountable`,
+  which Better Files' Unmount and the unmount after turning a drive off both
+  ask.
+  Format stays off for it: Better Files formats a device the storage service
+  lists, and on a disk that holds the running system ticket 171 offers no
+  Format at all; a person who means to erase Windows uses the disk tool
+  that shows the whole partition table. An unmount that fails says "Couldn't
+  unmount {drive}: {detail}" / 「無法卸載「{drive}」：{detail}」.
 - Better Files' menu for a drive that is held or unknown offers neither
   Eject nor Format and says why in one line, which is also what a refusal
   says when a request was sent anyway: "This drive holds the running system,
@@ -164,7 +218,10 @@ UDisks2's devices.
   eject and unmount of a drive the storage service does not list, Better
   Manager's Drives section, and `manager-daemon`'s `SetMountAutomatically`
   (`system_drive`, which also locks the drive's "Mount automatically" choice
-  in both windows). A window mounts or unmounts after a change only when
+  in both windows). Unmounting and "Mount automatically" are refused by the
+  filesystem's own use (ticket 330), in Better Files' direct UDisks2 unmount
+  as in the daemon; Eject, power-off, Format and Write to Drive by the
+  disk's. A window mounts or unmounts after a change only when
   the daemon made it.
 - **The device confirmed is the device erased.** Format and Write to Drive
   carry the stable identity of the device the person confirmed. The dialog
@@ -221,6 +278,15 @@ Manager's System page (Drives), which read and change the same thing.
   is on only when the system mounts it at boot today, because of a line in
   `/etc/fstab` someone else wrote (then the choice is locked and says so) or
   because Better OS was asked to.
+- **Only what the system mounted for itself is locked** (ticket 330): `/`,
+  and a filesystem it uses as a system folder (`/home` on its own
+  partition) or for swap. Another partition on the same disk is not, so
+  Windows beside Linux keeps its switch. A locked row's words come from
+  facts: "System drive · always mounted" / 「系統磁碟・一律掛載」 only for the
+  drive at `/`; "Used by the system at {path} · always mounted" /
+  「系統使用中（{path}）・一律掛載」 for a system folder; "Used by the running
+  system" / 「正在執行的系統使用中」 for one that is not mounted. "Always
+  mounted" is never said of a filesystem that is not mounted.
 - **The sidebar and "This PC" list** a drive that is mounted, an internal
   drive that is on and did not mount (with the reason systemd gave and
   Retry), a removable drive that is on and not yet mounted ("Not mounted",

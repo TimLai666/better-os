@@ -229,6 +229,8 @@ pub struct Copy {
     pub this_pc: &'static str,
     /// A drive could not be mounted or unlocked; `{drive}` and `{detail}`.
     pub drive_failed: &'static str,
+    /// A drive could not be unmounted (ticket 330); `{drive}` and `{detail}`.
+    pub drive_unmount_failed: &'static str,
     /// The passphrase did not open `{drive}`.
     pub drive_wrong_passphrase: &'static str,
     /// `{drive}` unlocked but did not mount; `{detail}`.
@@ -327,6 +329,8 @@ pub struct Copy {
     pub device_state_performance: &'static str,
     pub device_state_unknown: &'static str,
     pub device_eject: &'static str,
+    /// Unmounts one filesystem, leaving the drive on (ticket 330).
+    pub device_unmount: &'static str,
     pub device_mount: &'static str,
     pub device_mounting: &'static str,
     pub device_mount_failed: &'static str,
@@ -622,6 +626,10 @@ pub enum ErrorLanguage {
 
 pub struct ErrorCopy {
     pub language: ErrorLanguage,
+    /// A partition the running system does not use, on a disk where
+    /// something else is in its use or cannot be told (ticket 330): the disk
+    /// is never ejected or formatted, the partition can be unmounted.
+    pub system_disk: &'static str,
     /// Why a drive is not ejected or formatted (ticket 171): the menu's one
     /// line, and the refusal's words when a request was sent anyway.
     pub system_running: &'static str,
@@ -849,6 +857,7 @@ pub const EN_US: Copy = Copy {
     drive_passphrase: "Passphrase",
     this_pc: "This PC",
     drive_failed: "Couldn't open {drive}: {detail}",
+    drive_unmount_failed: "Couldn't unmount {drive}: {detail}",
     drive_wrong_passphrase: "Wrong passphrase for {drive}.",
     drive_unlocked_not_mounted: "{drive} is unlocked, but it couldn't be opened: {detail}",
     drive_safe: "{drive} can be safely removed.",
@@ -932,6 +941,7 @@ pub const EN_US: Copy = Copy {
     device_state_performance: "Performance mode: eject before unplugging",
     device_state_unknown: "Removal status cannot be verified",
     device_eject: "Eject",
+    device_unmount: "Unmount",
     device_mount: "Mount",
     device_mounting: "Opening the device",
     device_mount_failed: "The device could not be opened",
@@ -1190,6 +1200,7 @@ pub const EN_US: Copy = Copy {
     type_unknown_file: "File",
     errors: ErrorCopy {
         language: ErrorLanguage::English,
+        system_disk: "Something on the same disk is in the running system's use, so the disk can't be ejected or formatted.",
         system_running: "This drive holds the running system, so it can't be ejected or formatted.",
         system_folder: "This drive holds a folder the running system uses, so it can't be ejected or formatted.",
         system_swap: "This drive holds swap the running system uses, so it can't be ejected or formatted.",
@@ -1408,6 +1419,7 @@ pub const ZH_TW: Copy = Copy {
     drive_passphrase: "密碼",
     this_pc: "本機",
     drive_failed: "無法開啟「{drive}」：{detail}",
+    drive_unmount_failed: "無法卸載「{drive}」：{detail}",
     drive_wrong_passphrase: "「{drive}」的密碼不正確。",
     drive_unlocked_not_mounted: "「{drive}」已解鎖，但無法開啟：{detail}",
     drive_safe: "可以安全移除「{drive}」了。",
@@ -1491,6 +1503,7 @@ pub const ZH_TW: Copy = Copy {
     device_state_performance: "效能模式：拔除前請先退出",
     device_state_unknown: "無法確認移除狀態",
     device_eject: "退出",
+    device_unmount: "卸載",
     device_mount: "掛載",
     device_mounting: "正在開啟裝置",
     device_mount_failed: "無法開啟這個裝置",
@@ -1749,6 +1762,7 @@ pub const ZH_TW: Copy = Copy {
     type_unknown_file: "檔案",
     errors: ErrorCopy {
         language: ErrorLanguage::TraditionalChinese,
+        system_disk: "同一顆磁碟上有系統正在使用的東西，所以不能退出或格式化這顆磁碟。",
         system_running: "這個磁碟上有正在執行的系統，所以不能退出或格式化。",
         system_folder: "這個磁碟上有系統正在使用的資料夾，所以不能退出或格式化。",
         system_swap: "這個磁碟上有系統正在使用的置換空間，所以不能退出或格式化。",
