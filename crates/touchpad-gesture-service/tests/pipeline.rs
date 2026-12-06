@@ -294,9 +294,10 @@ impl Extension {
 
 // ── Recorded gesture streams ────────────────────────────────────────────────
 
-/// One whole swipe under the shipped scales: 0.18 of the pad at 1000 pixels to
-/// the pad.
-const WHOLE_SWIPE: f64 = 180.0;
+/// One whole vertical swipe under the shipped scales, in unaccelerated units:
+/// 0.18 of the pad at about 729 units down it, so a slow one commits at about
+/// 79, half of where GNOME 46 commits its own (`touchpad_gestures::EventScale`).
+const WHOLE_SWIPE: f64 = 131.25;
 
 /// A four-finger swipe, emitted as the compositor would report it.
 fn swipe(extension: &Extension, dx: f64, dy: f64, from_ms: u64, steps: u64) {
@@ -692,6 +693,49 @@ fn a_forged_gesture_signal_from_another_connection_is_ignored() {
         SessionEvent::Gesture(ShellGestureEvent::Swipe { fingers: 4, .. })
     ));
     runtime.block_on(async move { drop(forger) });
+}
+
+/// Ticket 131: the service restarted inside a running session (systemd's
+/// SIGTERM and a new start, while the extension keeps its name) hears the
+/// gestures again, and so does a service whose adapter left and came back,
+/// which is what GNOME's lock screen does to an extension of the `user`
+/// session mode. The owner's journal showed both and gestures after each.
+#[test]
+fn gestures_arrive_after_the_service_restarts_and_after_the_adapter_returns() {
+    let bus = bus_or_skip!();
+    let extension = Extension::serve(&bus, false);
+    let first = ServiceBus::connect_to(&bus.address, TEST_NAME, SERVICE_TEST_NAME)
+        .expect("the service took its name");
+    assert!(first.adapter_present());
+    extension.swipe(0, 4, 0.0, 0.0, 1);
+    assert!(matches!(
+        next(&first),
+        SessionEvent::Gesture(ShellGestureEvent::Swipe { fingers: 4, .. })
+    ));
+    // The process ends: its connection closes and its name goes.
+    drop(first);
+
+    let second = ServiceBus::connect_to(&bus.address, TEST_NAME, SERVICE_TEST_NAME)
+        .expect("the restarted service took its name again");
+    assert!(second.adapter_present());
+    extension.swipe(0, 4, 0.0, 0.0, 2);
+    assert!(matches!(
+        next(&second),
+        SessionEvent::Gesture(ShellGestureEvent::Swipe { fingers: 4, .. })
+    ));
+
+    // The screen locks: the extension is disabled and gives its name up,
+    // and on unlock a new instance of it takes the name again.
+    extension.leave();
+    assert_eq!(next(&second), SessionEvent::AdapterVanished);
+    drop(extension);
+    let returned = Extension::serve(&bus, false);
+    assert_eq!(next(&second), SessionEvent::AdapterAppeared);
+    returned.swipe(0, 4, 0.0, 0.0, 3);
+    assert!(matches!(
+        next(&second),
+        SessionEvent::Gesture(ShellGestureEvent::Swipe { fingers: 4, .. })
+    ));
 }
 
 #[test]

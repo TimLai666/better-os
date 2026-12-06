@@ -28,6 +28,8 @@ use gpui::{
     Styled, StyledImage, div, img, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::{Icon, IconName};
+use std::path::Path;
+use std::sync::Arc;
 
 use crate::fluent::Palette;
 
@@ -49,6 +51,10 @@ pub enum Glyph {
     Icon(Box<Icon>),
     /// An object or action picture from this set.
     Picture(Picture),
+    /// The drive the running system is on (ticket 330): drawn by
+    /// [`system_drive`], with the running distribution's own logo when it
+    /// has one ([`system_logo`]).
+    SystemDrive(Option<Arc<Path>>),
 }
 
 impl From<IconName> for Glyph {
@@ -112,6 +118,14 @@ impl Glyph {
                 .size(size)
                 .into_any_element(),
             Glyph::Icon(icon) => (**icon).clone().size(size).into_any_element(),
+            Glyph::SystemDrive(logo) => {
+                let drawn = system_drive(logo.as_deref(), f32::from(size));
+                if disabled {
+                    drawn.opacity(DISABLED_OPACITY).into_any_element()
+                } else {
+                    drawn.into_any_element()
+                }
+            }
             Glyph::Picture(picture) => match picture.kind() {
                 Kind::Object if disabled => {
                     picture_disabled(*picture, f32::from(size)).into_any_element()
@@ -138,6 +152,56 @@ pub fn picture(picture: Picture, size: f32) -> Img {
         .size(px(size))
         .flex_none()
         .object_fit(ObjectFit::Contain)
+}
+
+/// Where a distribution's logo sits on [`Picture::SystemDriveBase`], in the
+/// picture's own 24px grid: the square above the drive, where
+/// [`Picture::SystemDrive`] has its neutral mark.
+pub const SYSTEM_LOGO_BOX: (f32, f32, f32) = (6.75, 1.75, 10.5);
+
+/// The running system's drive, `size` pixels square (ticket 330). With the
+/// running distribution's logo (an image file from its icon theme), the
+/// drive is drawn plainly and the logo stands above it; without one, the
+/// neutral [`Picture::SystemDrive`]. Never another operating system's mark.
+pub fn system_drive(logo: Option<&Path>, size: f32) -> Div {
+    let scale = size / INTRINSIC;
+    let (left, top, side) = SYSTEM_LOGO_BOX;
+    let base = match logo {
+        Some(_) => Picture::SystemDriveBase,
+        None => Picture::SystemDrive,
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(self::picture(base, size).absolute().top_0().left_0())
+        .when_some(logo, |drawn, logo| {
+            drawn.child(
+                img(logo.to_path_buf())
+                    .absolute()
+                    .left(px(left * scale))
+                    .top(px(top * scale))
+                    .size(px(side * scale))
+                    .object_fit(ObjectFit::Contain),
+            )
+        })
+}
+
+/// The running distribution's logo for the system drive (ticket 330): the
+/// icon its os-release names (`LOGO=`, read by `better_core::host`), found
+/// through the desktop's icon theme (`better_core::icon_theme`). Read once
+/// per process; `None` when the system names none or no theme has it.
+pub fn system_logo() -> Option<Arc<Path>> {
+    static LOGO: std::sync::OnceLock<Option<Arc<Path>>> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        let search = better_core::icon_theme::IconSearch::from_environment();
+        better_core::icon_theme::distribution_logo(
+            better_core::host::running_system_logo().as_deref(),
+            &search,
+        )
+        .map(Arc::from)
+    })
+    .clone()
 }
 
 /// [`picture`] for a control that is disabled: drawn at
@@ -622,7 +686,7 @@ mod renderer_tests {
             .copied()
             .filter(|p| p.kind() == Kind::Object)
             .collect();
-        assert_eq!(objects.len(), 89);
+        assert_eq!(objects.len(), 90);
         for size in [12.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0, 64.0_f32] {
             for &picture in &objects {
                 let path = picture.path_for(size);

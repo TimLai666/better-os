@@ -50,8 +50,14 @@ contract.
   may ship two root system services outside `manager-daemon`, and nothing
   else. `better-os-login-supervisor` is the display manager while the Better
   OS login screen is chosen; it may start and stop only the units its
-  compiled-in list names, run `plymouth`, reset `/dev/tty1` and `/dev/tty2`
-  to text, read logind, `/sys/class/drm` and greetd's cgroup, and write only
+  compiled-in list names, end the greeter session's own scope (`SIGKILL`,
+  through pidfds, to its root and `_better-greeter` processes during a
+  stop, never a scope with anyone else's process, ADR 0047), run
+  `plymouth`, reset `/dev/tty1`, `/dev/tty8` and `/dev/tty9` to text and
+  switch to them, read logind (its bus and its session files),
+  `/sys/class/drm`, greetd's cgroup and the processes under it, the
+  greeter's session scopes, which processes hold a DRM card, and the
+  greeter's account in `/etc/passwd`, and write only
   `/var/lib/better-os/boot-watch/` and `/run/better-os/`; it runs no PAM and
   serves no method that changes anything. `better-os-gnome-unlock` owns
   `org.gnome.DisplayManager` only while that login screen is chosen and
@@ -368,10 +374,10 @@ GUI or dependency compiles when the relevant command was not executed.
   Better OS component has a time-to-photon figure. And the idle CPU figure is a
   headless one: nothing asks the window to repaint, so it is the launcher's own
   idle cost and not a claim about a launcher on a running desktop.
-- All ten packages are published. `v0.2.16` carries every component
+- All ten packages are published. `v0.2.17` carries every component
   `packaging/build-deb.sh` builds, for Ubuntu 22.04 and 24.04 on amd64 and
   arm64, and every shipped manifest now records the checksum of its own
-  published 0.2.16 asset, verified after re-downloading the public release. No
+  published 0.2.17 asset, verified after re-downloading the public release. No
   first party manifest carries a placeholder checksum any more;
   `components/manifests/better-files-example.yaml` is the one exception and is a
   schema fixture, not a released component. A version bump puts the placeholders
@@ -493,7 +499,7 @@ GUI or dependency compiles when the relevant command was not executed.
   `touchpad-core` emits and its benchmark baselines are the figures in
   `engineering/specs/touchpad-sensitivity-mapping.md`, but nothing runs those benchmarks —
   the same unenforced-budget gap `better-files.yaml` carries. Its checksums are
-  the published v0.2.16 ones.
+  the published v0.2.17 ones.
 - A package installs its systemd user unit and does not enable it, matching
   `better-manager-daemon`; Better Manager enables it (ticket 79). Nothing in
   dpkg stops a running user service at removal either; Better Manager stops it
@@ -610,17 +616,43 @@ GUI or dependency compiles when the relevant command was not executed.
 - The GNOME Shell adapter has been run against a real shell exactly once, on a
   nested GNOME Shell 46.0 in an isolated session: it enabled, owned its name,
   found both of the shell's swipe trackers, suppressed and restored them, and
-  performed every action method. Its *event* path has not been seen on a live
-  shell, because a nested shell with no touchpad produces no gesture events, so
-  the swipe and pinch stream is tested only against a Rust fake of the same
-  interface. Do not claim the event shape has been observed against a hand.
-  The extension's watch on `org.betteros.TouchpadGestures1` and its refusal
-  of a suppression from anyone else (ticket 131) have not run in a shell
-  either; they are asserted against the file, and the service side against a
+  performed every action method. Its *swipe* event path has since been seen
+  against a hand on the owner's machine (0.2.17, GNOME Shell 46 on Zorin 18,
+  2026-11-22, ticket 131): four-finger swipes reached the service from
+  `/dev/input/event4` and switched workspaces, and fifteen swipes were read
+  off the bus with `busctl --user monitor`. No pinch has been seen yet, and
+  overview, Show Desktop and the launcher pinch have not been performed by a
+  hand. The extension's watch on `org.betteros.TouchpadGestures1` and its
+  refusal of a suppression from anyone else (ticket 131) have not run in a
+  shell; they are asserted against the file, and the service side against a
   private bus.
-- `ingest::EventScale::swipe_pad_pixels` is 1000, and it is a recorded starting
-  value in the same sense as the thresholds: a compositor reports swipe motion
-  in pixels and never says how big the pad is. Nobody has tuned it.
+- A swipe's motion arrives in libinput's unaccelerated units, not pixels:
+  normalized to a 1000 dpi device and, on a touchpad, scaled by
+  `0.9 × TP_MAGIC_SLOWDOWN`, about 10.5 units to the millimetre (libinput
+  1.25's `libinput.h` and `filter-touchpad.c`; Mutter 46 passes them on
+  unchanged). A slow swipe commits at 105 units across and about 79 up or
+  down (≈ 10 and 7.5 mm, `ingest::SWIPE_COMMIT_UNITS_X`/`_Y`), about half of
+  where GNOME 46's own `swipeTracker.js` commits (a whole swipe is 400
+  across and 300 down, a slow one commits past half), chosen so every swipe
+  that worked for the owner on 0.2.17 still works: estimated from the
+  recorded accelerated totals, the slowest that worked were about 139 and
+  150 units and the one that did nothing about 89. Arming is kept apart, at
+  about 33 and 25 units (`SWIPE_ARM_UNITS_X`/`_Y`), and a swipe's axis is
+  decided on raw units, `|dx| > |dy|`, as GNOME decides its own. As GNOME
+  does (0.6 units per ms over the 150 ms before the release), an armed swipe
+  released moving on at that speed commits whatever its length; one released
+  moving back at it cancels wherever it got to, a deliberate simplification
+  stricter than GNOME, which projects the motion back and takes the nearest
+  snap point (`touchpad_gestures::recognizer::velocity`, ticket 131). Only
+  swipes have the speed rule, as only GNOME's swipe tracker does; a pinch is
+  decided by the value at release, in `touchpad-gestures` and in
+  `launcher-platform`'s recognizer alike, and the two must agree. Clutter's
+  event time is a 32-bit millisecond count that wraps after about 49.7
+  days; `ingest::EventRecognizer` carries it across the wrap. None of it has
+  been measured against a hand; the
+  next release's journal is to confirm it: its "gesture ended" lines carry
+  the travel in units, the progress reached, the threshold needed and the
+  release speed.
 - Write the security review the libinput gesture path needs, or record that it
   will not be written. ADR 0008 made it a precondition and ADR 0012 keeps it: a
   user-session process that can read the touchpad can read the keyboard, and
@@ -639,11 +671,10 @@ GUI or dependency compiles when the relevant command was not executed.
   or 49.
 - Better Touchpad's gesture thresholds are recorded starting values, not a
   tuned curve. Activation 0.6, cancellation 0.25, cooldown 350 ms, and the
-  travel distances in `RecognizerScale` have never been tried against a hand,
-  and Issue #3 defers the curve. The recognizer's 104–126 ns per frame is over
-  replayed synthetic frames; the live pipeline's frames come from the adapter
-  and have never been produced by a hand, so there is still no end-to-end
-  gesture latency to quote.
+  travel distances in `RecognizerScale` have been tried by one hand on one pad
+  only for four-finger swipes (ticket 131, above), and Issue #3 defers the
+  curve. The recognizer's 104–126 ns per frame is over replayed synthetic
+  frames, and no end-to-end gesture latency has been measured.
 - Better Touchpad's gesture profiles are per device now, and its pointer,
   scrolling, and clicking settings are still session-global. ADR 0010 records
   which half is which and why. `gestures.json` is schema version 2 and migrates
@@ -652,9 +683,9 @@ GUI or dependency compiles when the relevant command was not executed.
   profile is in force. Each gesture is routed to the profile of the pad that
   made it (ADR 0015): the adapter reports the event's device node and the
   service resolves it to the stored identity, with an unknown device using the
-  global profile. No gesture from a real touchpad has been observed, so which
-  device Mutter reports as an event's source is still read from its source code
-  rather than seen.
+  global profile. On the owner's machine Mutter reported the built-in pad's
+  own node (`/dev/input/event4`) as each swipe's source (ticket 131); a second
+  pad has never been tried, so routing between two is still read from source.
 - The custom-shortcut collision check reads only what a dconf database holds,
   which is what the user has changed. GNOME's compiled-in defaults are in no
   database and the shell exposes nothing to ask, so the screen says "nothing you
@@ -667,6 +698,17 @@ GUI or dependency compiles when the relevant command was not executed.
   carries application back, forward, zoom, and rotate because Issue #3's table
   does, and every adapter reports all four unsupported. A four-row preview that
   says "no backend can do this yet" is honest but it is not a feature.
+- A Better Files server folder connects when it is opened (ticket 310):
+  `files_gui::remote::need` is the one rule, applied by the reader to every
+  listing; a favourite on a server is stored as its address, never as the
+  GVfs FUSE folder, and nothing on the window's thread touches a remote
+  folder. It has run against a real `sshd` and `smbd` on loopback through the
+  installed GVfs on a private bus (`remote_servers_tests.rs`; its first CI
+  run is still to come), not against the owner's servers or tailnet, and not on a
+  GNOME desktop. Two limits stay: the watch hub, one thread for every
+  window, still `stat`s a FUSE folder when it re-attaches a watch, so a
+  dead mount can stall other folders' change notices (never the window);
+  and a tailnet machine's SMB shares are ticket 133's.
 - Better Files becomes the desktop's file manager (ticket 129, ADR 0041) by a
   user-level D-Bus activation file for `org.freedesktop.FileManager1` that
   runs `better-files --service`; a running owner is never stopped.
@@ -796,6 +838,24 @@ GUI or dependency compiles when the relevant command was not executed.
   watched a real boot or restarted a real GDM, and the greeter-seen path is
   proved by fakes only. It treats ticket 139's symptom; the cause is still
   ticket 139's.
+- The Better OS login supervisor (ticket 267, `crates/login-supervisor`) has
+  its rules in `login_supervisor::rules`, with no I/O, and every edge behind
+  `world::World`; `tests/property.rs` runs the real loop over a fake world
+  for every injected outcome, restarts of the supervisor included, and
+  `tests/units.rs` holds the units in `packaging/greeter/` to the spec. Its
+  units, policy file and fixed messages live there until ticket 265
+  packages them. Against a real systemd it has run only in CI's container
+  check (`packaging/boot-watch/login-path.sh`, a stand-in greeter that
+  never becomes ready and whose session scope ignores `SIGTERM`, `/dev/null`
+  for every terminal and a fixture DRM card): never with greetd, Plymouth,
+  a real terminal, a real card or a boot, which are tickets 264, 265 and
+  281's. A restart of the supervisor mid-appearance costs its downtime and
+  calls on top of 80 s (90 s at boot, up to 86 s after a crash and 101 s
+  after a hang later): the spec says so. The scope kill, the DRM-holder
+  reads and the text login on tty8 and tty9 are ADR 0047's, accepted on
+  2026-11-22. The records it writes share
+  `manager_ipc::boot_watch`'s writer with ADR 0033's watch; `last-boot.json`
+  stays the watch's.
 - Which drives mount automatically (ticket 127, ADR 0032) lives only in the
   system's files: Better OS's marked block in `/etc/fstab` and
   `/etc/udev/rules.d/90-better-os-drives.rules`, written only by

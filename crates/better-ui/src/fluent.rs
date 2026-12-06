@@ -42,6 +42,7 @@ pub mod list;
 pub mod menu;
 pub mod navigation;
 pub mod progress;
+pub mod scrollbar;
 pub mod selection;
 pub mod settings_card;
 pub mod staged_bar;
@@ -58,6 +59,10 @@ pub mod window_frame;
 mod corner_tests;
 #[cfg(test)]
 mod interaction_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod scrollbar_interaction_tests;
+#[cfg(test)]
+mod scrollbar_tests;
 #[cfg(test)]
 mod tests;
 

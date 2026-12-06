@@ -40,8 +40,11 @@
     </method>
     <!--
       phase: 0 begin, 1 update, 2 end, 3 cancel.
-      dx and dy are the compositor's motion since the previous event, in
-      pixels. scale is the pinch scale measured from the start of the gesture,
+      dx and dy are the motion since the previous event in libinput's
+      unaccelerated units, as Mutter passes them on: motion normalized to a
+      1000 dpi device (libinput.h), which on a touchpad libinput also scales
+      by its touchpad constant, about 10.5 units per millimetre (libinput
+      1.25's filter-touchpad.c). They are not screen pixels. scale is the pinch scale measured from the start of the gesture,
       so it is 1.0 at the beginning; angle_delta is the turn since the previous
       event, in radians. Accumulating the two relative figures is the client's
       job, because the client is the side that knows what a whole gesture is.
