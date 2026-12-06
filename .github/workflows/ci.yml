@@ -431,8 +431,10 @@ jobs:
       # its one stand-in file and nothing else, the restore unit and the
       # removal path work, and the LampArray helper's unit starts and fails
       # cleanly on a node that is absent or not hidraw (the container has no
-      # hidraw device). It runs in a throwaway container because it covers
-      # parts of /sys with stand-ins.
+      # hidraw device). ADR 0050: a unit with the daemon's own lines reads
+      # /lib/modules, builds an initramfs with drivers, and still gets EPERM
+      # from the module system calls. It runs in a throwaway container
+      # because it covers parts of /sys with stand-ins.
       - name: The hardware helpers run in their sandbox on a real systemd
         run: |
           bash packaging/hardware-unit/run.sh target/release/better-manager-daemon

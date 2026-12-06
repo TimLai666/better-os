@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 BINARY="${1:?the better-manager-daemon binary to test}"
-IMAGE=better-os-hardware-unit:24.04
+IMAGE=better-os-hardware-unit:24.04-modules
 NAME="better-os-hardware-unit-$$"
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 \

@@ -359,10 +359,17 @@ GUI or dependency compiles when the relevant command was not executed.
 - The daemon repairs a dpkg run a crash interrupted (ADR 0014): a method with
   no argument, its own polkit action, `dpkg --configure -a` and nothing else.
   It has only ever run against the fake driver. The daemon's systemd sandbox
-  (`ProtectKernelModules`, `DevicePolicy=closed`, and the rest) is inherited by
-  dpkg's maintainer scripts, so a repair after an interrupted kernel upgrade may
-  fail where the same command in a terminal succeeds; ADR 0014 says how to test
-  that in a VM. The failure message names the terminal command.
+  (`DevicePolicy=closed`, the read-only `/sys`, and the rest) is inherited by
+  dpkg's maintainer scripts and triggers, so a repair after an interrupted
+  kernel upgrade may fail where the same command in a terminal succeeds; ADR
+  0014 says how to test that in a VM. The failure message names the terminal
+  command. `/usr/lib/modules` is readable there since ADR 0050 (owner,
+  2026-12-06), because `mkinitramfs` writes an initramfs with no drivers
+  when it is hidden; module loading stays off by
+  `CapabilityBoundingSet=~CAP_SYS_MODULE` and `SystemCallFilter=~@module`
+  (EPERM), never `ProtectKernelModules=`, which `packaging/verify-deb.sh`,
+  `crates/manager-daemon/tests/unit_paths.rs`, and
+  `packaging/hardware-unit/check.sh` refuse.
 - The manager strips a dpkg epoch before it compares versions, so `1:0.2.8`
   reads as older than `0.3.0` while dpkg orders it the other way. An update
   planned from such a version would be a downgrade to apt.

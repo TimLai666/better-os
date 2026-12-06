@@ -73,9 +73,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", manager_daemon::usb_recovery::reload_ucsi_main()?);
             return Ok(());
         }
-        // In the same kind of unit, where /usr/lib/modules is readable (the
-        // daemon's own unit hides it): only look at the file a reload would
-        // load.
+        // In the same kind of unit as the reload, so the answer is about the
+        // unit that would load the file: only look at the file a reload
+        // would load.
         Some("--check-ucsi") => {
             if arguments.len() > 1 {
                 return Err("--check-ucsi takes no value".into());

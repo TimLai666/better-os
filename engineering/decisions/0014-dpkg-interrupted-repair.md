@@ -191,7 +191,10 @@ The most common interrupted run is a kernel or initramfs upgrade, and its
 maintainer scripts call `depmod`, `update-initramfs`, and `grub-probe`. With
 `/usr/lib/modules` made inaccessible and block devices closed, those can fail
 inside the sandbox when they would succeed from a terminal. This has not been
-verified. The way to verify it is a virtual machine, never a host: leave a
+verified. (Since [ADR 0050](/engineering/decisions/0050-daemon-sees-kernel-modules.md),
+2026-12-06, `/usr/lib/modules` is readable in the daemon's unit and
+`mkinitramfs` there is shown to include the drivers; block devices are
+still closed, and the rest of this paragraph still holds for them.) The way to verify it is a virtual machine, never a host: leave a
 `linux-image` package unpacked and unconfigured, then run
 `systemd-run --wait --pipe` with the unit's hardening properties set by `-p` on
 `dpkg --configure -a`, and compare it with the same command run outside the
