@@ -592,17 +592,43 @@ GUI or dependency compiles when the relevant command was not executed.
 - The GNOME Shell adapter has been run against a real shell exactly once, on a
   nested GNOME Shell 46.0 in an isolated session: it enabled, owned its name,
   found both of the shell's swipe trackers, suppressed and restored them, and
-  performed every action method. Its *event* path has not been seen on a live
-  shell, because a nested shell with no touchpad produces no gesture events, so
-  the swipe and pinch stream is tested only against a Rust fake of the same
-  interface. Do not claim the event shape has been observed against a hand.
-  The extension's watch on `org.betteros.TouchpadGestures1` and its refusal
-  of a suppression from anyone else (ticket 131) have not run in a shell
-  either; they are asserted against the file, and the service side against a
+  performed every action method. Its *swipe* event path has since been seen
+  against a hand on the owner's machine (0.2.17, GNOME Shell 46 on Zorin 18,
+  2026-11-22, ticket 131): four-finger swipes reached the service from
+  `/dev/input/event4` and switched workspaces, and fifteen swipes were read
+  off the bus with `busctl --user monitor`. No pinch has been seen yet, and
+  overview, Show Desktop and the launcher pinch have not been performed by a
+  hand. The extension's watch on `org.betteros.TouchpadGestures1` and its
+  refusal of a suppression from anyone else (ticket 131) have not run in a
+  shell; they are asserted against the file, and the service side against a
   private bus.
-- `ingest::EventScale::swipe_pad_pixels` is 1000, and it is a recorded starting
-  value in the same sense as the thresholds: a compositor reports swipe motion
-  in pixels and never says how big the pad is. Nobody has tuned it.
+- A swipe's motion arrives in libinput's unaccelerated units, not pixels:
+  normalized to a 1000 dpi device and, on a touchpad, scaled by
+  `0.9 × TP_MAGIC_SLOWDOWN`, about 10.5 units to the millimetre (libinput
+  1.25's `libinput.h` and `filter-touchpad.c`; Mutter 46 passes them on
+  unchanged). A slow swipe commits at 105 units across and about 79 up or
+  down (≈ 10 and 7.5 mm, `ingest::SWIPE_COMMIT_UNITS_X`/`_Y`), about half of
+  where GNOME 46's own `swipeTracker.js` commits (a whole swipe is 400
+  across and 300 down, a slow one commits past half), chosen so every swipe
+  that worked for the owner on 0.2.17 still works: estimated from the
+  recorded accelerated totals, the slowest that worked were about 139 and
+  150 units and the one that did nothing about 89. Arming is kept apart, at
+  about 33 and 25 units (`SWIPE_ARM_UNITS_X`/`_Y`), and a swipe's axis is
+  decided on raw units, `|dx| > |dy|`, as GNOME decides its own. As GNOME
+  does (0.6 units per ms over the 150 ms before the release), an armed swipe
+  released moving on at that speed commits whatever its length; one released
+  moving back at it cancels wherever it got to, a deliberate simplification
+  stricter than GNOME, which projects the motion back and takes the nearest
+  snap point (`touchpad_gestures::recognizer::velocity`, ticket 131). Only
+  swipes have the speed rule, as only GNOME's swipe tracker does; a pinch is
+  decided by the value at release, in `touchpad-gestures` and in
+  `launcher-platform`'s recognizer alike, and the two must agree. Clutter's
+  event time is a 32-bit millisecond count that wraps after about 49.7
+  days; `ingest::EventRecognizer` carries it across the wrap. None of it has
+  been measured against a hand; the
+  next release's journal is to confirm it: its "gesture ended" lines carry
+  the travel in units, the progress reached, the threshold needed and the
+  release speed.
 - Write the security review the libinput gesture path needs, or record that it
   will not be written. ADR 0008 made it a precondition and ADR 0012 keeps it: a
   user-session process that can read the touchpad can read the keyboard, and
@@ -621,11 +647,10 @@ GUI or dependency compiles when the relevant command was not executed.
   or 49.
 - Better Touchpad's gesture thresholds are recorded starting values, not a
   tuned curve. Activation 0.6, cancellation 0.25, cooldown 350 ms, and the
-  travel distances in `RecognizerScale` have never been tried against a hand,
-  and Issue #3 defers the curve. The recognizer's 104–126 ns per frame is over
-  replayed synthetic frames; the live pipeline's frames come from the adapter
-  and have never been produced by a hand, so there is still no end-to-end
-  gesture latency to quote.
+  travel distances in `RecognizerScale` have been tried by one hand on one pad
+  only for four-finger swipes (ticket 131, above), and Issue #3 defers the
+  curve. The recognizer's 104–126 ns per frame is over replayed synthetic
+  frames, and no end-to-end gesture latency has been measured.
 - Better Touchpad's gesture profiles are per device now, and its pointer,
   scrolling, and clicking settings are still session-global. ADR 0010 records
   which half is which and why. `gestures.json` is schema version 2 and migrates
@@ -634,9 +659,9 @@ GUI or dependency compiles when the relevant command was not executed.
   profile is in force. Each gesture is routed to the profile of the pad that
   made it (ADR 0015): the adapter reports the event's device node and the
   service resolves it to the stored identity, with an unknown device using the
-  global profile. No gesture from a real touchpad has been observed, so which
-  device Mutter reports as an event's source is still read from its source code
-  rather than seen.
+  global profile. On the owner's machine Mutter reported the built-in pad's
+  own node (`/dev/input/event4`) as each swipe's source (ticket 131); a second
+  pad has never been tried, so routing between two is still read from source.
 - The custom-shortcut collision check reads only what a dconf database holds,
   which is what the user has changed. GNOME's compiled-in defaults are in no
   database and the shell exposes nothing to ask, so the screen says "nothing you

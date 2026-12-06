@@ -42,9 +42,10 @@ const LAPTOP_NODE: InputDeviceNode = InputDeviceNode::new(5);
 const TRACKPAD_NODE: InputDeviceNode = InputDeviceNode::new(7);
 const UNPROFILED_NODE: InputDeviceNode = InputDeviceNode::new(9);
 
-/// One whole swipe under the shipped scales: 0.18 of the pad at 1000 pixels to
-/// the pad.
-const WHOLE_SWIPE: f64 = 180.0;
+/// One whole vertical swipe under the shipped scales, in unaccelerated units:
+/// 0.18 of the pad at about 729 units down it, so a slow one commits at about
+/// 79, half of where GNOME 46 commits its own (`touchpad_gestures::EventScale`).
+const WHOLE_SWIPE: f64 = 131.25;
 
 // ── The machine ─────────────────────────────────────────────────────────────
 
