@@ -1,0 +1,21 @@
+# Better Files' sandbox launcher (ticket 331, ADR 0049).
+#
+# On Ubuntu 24.04 and later, unprivileged user namespaces are refused
+# capabilities unless the program that makes one has a profile allowing
+# `userns` (/usr/lib/sysctl.d/10-apparmor.conf, /etc/apparmor.d/unprivileged_userns).
+# Better Files makes its thumbnailer and drawing sandboxes with bubblewrap
+# through this one launcher, which accepts only those sandboxes and runs
+# /usr/bin/bwrap. This profile names the launcher alone, not Better Files,
+# and is modelled on the ones Ubuntu ships for Nautilus and Loupe
+# (apparmor, profiles/apparmor.d/nautilus and loupe): unconfined, with
+# `userns`.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile better-files-sandbox /usr/libexec/better-files/sandbox flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/better-files-sandbox>
+}

@@ -304,13 +304,13 @@ fn a_real_png_decodes_to_rgba_with_its_source_dimensions() {
     write_png(&path);
 
     let request = PreviewRequest::file(&path).with_mime(mime("image/png"));
-    let preview = ImageProvider
+    let preview = ImageProvider::default()
         .generate(&request, &CancelToken::new())
         .unwrap();
     let Preview::Image(image) = preview else {
         panic!("expected an image")
     };
-    assert_eq!((image.source_width, image.source_height), (2, 2));
+    assert_eq!(image.source_size, Some((2, 2)));
     assert_eq!((image.width, image.height), (2, 2));
     assert_eq!(image.format, "PNG");
     assert_eq!(image.rgba.len(), 2 * 2 * 4);
@@ -329,12 +329,12 @@ fn an_image_over_the_pixel_limit_is_refused_from_its_header() {
             max_image_pixels: 2,
             ..PreviewLimits::default()
         });
-    let error = ImageProvider
+    let error = ImageProvider::default()
         .generate(&request, &CancelToken::new())
         .unwrap_err();
     assert_eq!(
         error,
-        files_preview::PreviewError::Degraded(DegradeReason::TooLarge {
+        files_preview::PreviewError::Degraded(DegradeReason::TooManyPixels {
             limit: 2,
             actual: 4
         })
@@ -348,7 +348,7 @@ fn a_file_that_claims_to_be_an_image_and_is_not_degrades_rather_than_misreads() 
     fs::write(&path, b"this is not a png at all, not even close").unwrap();
 
     let request = PreviewRequest::file(&path).with_mime(mime("image/png"));
-    let error = ImageProvider
+    let error = ImageProvider::default()
         .generate(&request, &CancelToken::new())
         .unwrap_err();
     let files_preview::PreviewError::Degraded(DegradeReason::DecodeFailed(_)) = error else {
@@ -368,7 +368,7 @@ fn a_large_image_is_downscaled_to_the_thumbnail_edge() {
             thumbnail_edge: 1,
             ..PreviewLimits::default()
         });
-    let Preview::Image(image) = ImageProvider
+    let Preview::Image(image) = ImageProvider::default()
         .generate(&request, &CancelToken::new())
         .unwrap()
     else {
@@ -376,8 +376,8 @@ fn a_large_image_is_downscaled_to_the_thumbnail_edge() {
     };
     assert_eq!((image.width, image.height), (1, 1));
     assert_eq!(
-        (image.source_width, image.source_height),
-        (2, 2),
+        image.source_size,
+        Some((2, 2)),
         "the file's own dimensions survive the downscale"
     );
 }

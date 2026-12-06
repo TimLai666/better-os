@@ -3772,3 +3772,371 @@ fn a_mounted_server_is_remembered_by_the_address_it_was_asked_for() {
     );
     assert_eq!(session.server_folder("sftp://other/"), None);
 }
+
+// =========================================================================
+// Pictures in the preview pane (ticket 331)
+// =========================================================================
+
+/// Left half red, right half blue, encoded as `format`.
+fn picture_bytes(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(width, height, |x, _| {
+        if x < width / 2 {
+            image::Rgb([255, 0, 0])
+        } else {
+            image::Rgb([0, 0, 255])
+        }
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
+}
+
+/// A JPEG whose EXIF says to turn it 90° clockwise, as a phone held upright
+/// writes one.
+fn phone_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let plain = picture_bytes(width, height, image::ImageFormat::Jpeg);
+    let mut app1 =
+        b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0".to_vec();
+    let mut out = plain[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+    out.append(&mut app1);
+    out.extend_from_slice(&plain[2..]);
+    out
+}
+
+/// A folder of pictures as a person has them, open in a session.
+fn picture_folder() -> (Fixture, FilesSession) {
+    let (fixture, mut session) = fixture();
+    let pictures = fixture.home.join("Pictures");
+    fs::create_dir_all(&pictures).unwrap();
+    fs::write(pictures.join("IMG_0001.JPG"), phone_jpeg(400, 300)).unwrap();
+    fs::write(
+        pictures.join("Screenshot.png"),
+        picture_bytes(2880, 1800, image::ImageFormat::Png),
+    )
+    .unwrap();
+    for index in 2..40 {
+        fs::write(
+            pictures.join(format!("IMG_{index:04}.jpg")),
+            picture_bytes(64, 48, image::ImageFormat::Jpeg),
+        )
+        .unwrap();
+    }
+    fs::write(pictures.join("notes.txt"), b"not a picture").unwrap();
+    session.navigate_to(Location::local(&pictures).unwrap());
+    settle(&mut session);
+    (fixture, session)
+}
+
+fn row_of(session: &FilesSession, name: &str) -> usize {
+    session
+        .pane()
+        .model()
+        .iter_visible()
+        .position(|entry| entry.name == name)
+        .unwrap_or_else(|| panic!("{name} is listed"))
+}
+
+fn until_ready(session: &mut FilesSession) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while session.preview.is_waiting() && Instant::now() < deadline {
+        session.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!session.preview.is_waiting(), "no answer arrived");
+}
+
+/// The owner's report on 0.2.17: a plain JPEG or PNG showed only its
+/// information. The pane now draws the picture, upright, as wide as the pane,
+/// at the top, with the information under it.
+#[test]
+fn a_selected_jpeg_or_png_is_drawn_in_the_pane_not_only_described() {
+    let (_fixture, mut session) = picture_folder();
+    session.toggle_preview();
+    // A pane 288 logical pixels wide on a scale-2 display.
+    session.preview.set_device_width(576.0);
+    session.apply_selection(SelectionInput::Click(row_of(&session, "IMG_0001.JPG")), 1);
+    // Before the answer: a box of the picture's place, saying it is coming.
+    assert!(matches!(
+        session.preview.picture_view(&EN_US, 288.0),
+        crate::preview::PictureView::Waiting { width: 288.0, text, .. } if text == EN_US.preview_loading
+    ));
+    assert_eq!(
+        session.preview.placeholder(&EN_US),
+        None,
+        "said once, in the box"
+    );
+    until_ready(&mut session);
+    let crate::preview::PictureView::Picture {
+        image,
+        width,
+        height,
+        ..
+    } = session.preview.picture_view(&EN_US, 288.0)
+    else {
+        panic!("no picture drawn: {:?}", session.preview.slot())
+    };
+    // Stored 400 × 300 on its side: seen 300 × 400, drawn no wider than its
+    // own 300 and no taller than 4/3 of the pane.
+    assert_eq!(image.source_size, Some((300, 400)));
+    assert_eq!((width, height), (288.0, 384.0));
+    assert_eq!(
+        crate::preview::dimensions_line(image, &EN_US),
+        "JPEG · Dimensions 300 × 400"
+    );
+
+    // The arrow keys move the picture with the selection.
+    session.apply_selection(SelectionInput::Click(row_of(&session, "Screenshot.png")), 1);
+    until_ready(&mut session);
+    let crate::preview::PictureView::Picture {
+        image,
+        width,
+        height,
+        ..
+    } = session.preview.picture_view(&EN_US, 288.0)
+    else {
+        panic!("no picture for the PNG: {:?}", session.preview.slot())
+    };
+    assert_eq!(image.source_size, Some((2880, 1800)));
+    assert_eq!(
+        (image.width, image.height),
+        (768, 480),
+        "decoded sharp for scale 2"
+    );
+    assert_eq!((width, height), (288.0, 180.0));
+
+    // Text has no picture place at all.
+    session.apply_selection(SelectionInput::Click(row_of(&session, "notes.txt")), 1);
+    until_ready(&mut session);
+    assert_eq!(
+        session.preview.picture_view(&EN_US, 288.0),
+        crate::preview::PictureView::None
+    );
+}
+
+/// Opening the pane after the selection, and holding Down through a folder
+/// of photos, ends on the picture the selection stops on.
+#[test]
+fn the_pane_opened_after_selecting_and_arrowed_through_shows_the_last_picture() {
+    let (_fixture, mut session) = picture_folder();
+    session.apply_selection(SelectionInput::Click(row_of(&session, "IMG_0002.jpg")), 1);
+    session.toggle_preview();
+    for _ in 0..20 {
+        session.dispatch(Command::MoveDown, 1, 10);
+    }
+    let focused = session.focused_entry().unwrap().name.clone();
+    until_ready(&mut session);
+    let crate::preview::PictureView::Picture { image, .. } =
+        session.preview.picture_view(&EN_US, 288.0)
+    else {
+        panic!("{focused}: no picture: {:?}", session.preview.slot())
+    };
+    assert_eq!(image.source_size, Some((64, 48)), "{focused}");
+}
+
+#[test]
+fn a_picture_that_cannot_be_read_says_so_in_its_place_with_the_information() {
+    let (fixture, mut session) = picture_folder();
+    let pictures = fixture.home.join("Pictures");
+    fs::write(pictures.join("cut.png"), b"\x89PNG\r\n\x1a\n broken").unwrap();
+    fs::write(pictures.join("IMG_9999.HEIC"), b"\0\0\0\x18ftypheic").unwrap();
+    session.reload();
+    settle(&mut session);
+    session.toggle_preview();
+    session.apply_selection(SelectionInput::Click(row_of(&session, "cut.png")), 1);
+    until_ready(&mut session);
+    assert_eq!(
+        session.preview.picture_view(&EN_US, 288.0),
+        crate::preview::PictureView::Message(EN_US.preview_decode_failed.to_string())
+    );
+    // No thumbnailer in this pane: a HEIC says plainly it cannot be shown.
+    session.apply_selection(SelectionInput::Click(row_of(&session, "IMG_9999.HEIC")), 1);
+    until_ready(&mut session);
+    assert_eq!(
+        session.preview.picture_view(&ZH_TW, 288.0),
+        crate::preview::PictureView::Message(ZH_TW.preview_unsupported_picture.to_string())
+    );
+}
+
+#[test]
+fn a_picture_is_never_drawn_larger_than_itself_unless_it_is_a_drawing() {
+    use crate::preview::picture_box;
+    let image = |width, height, source: Option<(u32, u32)>, scalable| files_preview::ImagePreview {
+        width,
+        height,
+        source_size: source,
+        format: "PNG",
+        scalable,
+        rgba: Vec::new(),
+    };
+    // A 64 × 64 icon stays 64 × 64.
+    assert_eq!(
+        picture_box(&image(64, 64, Some((64, 64)), false), 288.0, 384.0),
+        (64.0, 64.0)
+    );
+    // A tall photo is held to the box's height, aspect kept.
+    assert_eq!(
+        picture_box(&image(576, 1024, Some((3000, 5333)), false), 288.0, 384.0),
+        (216.0, 384.0)
+    );
+    // A drawing fills the width.
+    assert_eq!(
+        picture_box(&image(400, 200, Some((20, 10)), true), 288.0, 384.0),
+        (288.0, 144.0)
+    );
+    // A thumbnailer's copy, whose own size is unknown, is not enlarged either.
+    assert_eq!(
+        picture_box(&image(160, 120, None, false), 288.0, 384.0),
+        (160.0, 120.0)
+    );
+}
+
+#[test]
+fn pictures_are_decoded_for_the_pane_in_steps_sharp_at_scale_two() {
+    use crate::preview::decode_edge;
+    assert_eq!(decode_edge(288.0), 512, "scale 1");
+    assert_eq!(decode_edge(576.0), 768, "scale 2");
+    assert_eq!(decode_edge(577.0), 1024);
+    assert_eq!(decode_edge(0.0), 256);
+    assert_eq!(decode_edge(10_000.0), 2048);
+}
+
+/// A widened pane, or a move to a scale-2 display, asks again for the shown
+/// picture at the sharper size; a narrower one keeps the sharper picture.
+#[test]
+fn a_wider_pane_asks_for_a_sharper_picture() {
+    let (_fixture, mut session) = picture_folder();
+    session.toggle_preview();
+    session.preview.set_device_width(288.0);
+    session.apply_selection(SelectionInput::Click(row_of(&session, "Screenshot.png")), 1);
+    until_ready(&mut session);
+    let width_of = |session: &FilesSession| match session.preview.slot() {
+        crate::preview::PreviewSlot::Ready(preview) => match preview.as_ref() {
+            files_preview::Preview::Image(image) => image.width,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(width_of(&session), 512);
+    session.preview.set_device_width(576.0);
+    assert!(
+        matches!(
+            session.preview.picture_view(&EN_US, 288.0),
+            crate::preview::PictureView::Picture { .. }
+        ),
+        "the old picture stays while the sharper one is read"
+    );
+    until_ready(&mut session);
+    assert_eq!(width_of(&session), 768);
+    session.preview.set_device_width(288.0);
+    assert!(
+        !session.preview.is_waiting(),
+        "nothing is read to get blurrier"
+    );
+    assert_eq!(width_of(&session), 768);
+}
+
+/// A file on a server that went away: the window's thread never reads it,
+/// the pane says it is still reading after five seconds and gives up, with
+/// the information, after twenty.
+#[test]
+fn a_picture_that_does_not_answer_is_given_up_on_in_words() {
+    struct NeverAnswers;
+    impl files_preview::PreviewProvider for NeverAnswers {
+        fn id(&self) -> &'static str {
+            "never"
+        }
+        fn handles(&self, _request: &files_preview::PreviewRequest) -> bool {
+            true
+        }
+        fn generate(
+            &self,
+            _request: &files_preview::PreviewRequest,
+            cancel: &files_preview::CancelToken,
+        ) -> Result<files_preview::Preview, files_preview::PreviewError> {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(files_preview::PreviewError::Cancelled)
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let photo = root.path().join("on-the-server.jpg");
+    fs::write(&photo, b"x").unwrap();
+    let mut panel =
+        crate::preview::PreviewPanel::new(Arc::new(files_preview::PreviewService::new(Arc::new(
+            files_preview::PreviewEngine::new(vec![Box::new(NeverAnswers)]),
+        ))));
+    panel.toggle();
+    let entry = Entry::file(
+        "on-the-server.jpg",
+        files_core::location::LocalPath::new(photo.clone()).unwrap(),
+        EntryKind::File,
+    );
+    let asked = Instant::now();
+    panel.request_for(Some(&entry), &Location::local(root.path()).unwrap());
+    assert!(
+        asked.elapsed() < Duration::from_millis(50),
+        "asking reads nothing"
+    );
+    panel.pump_at(asked + Duration::from_secs(1));
+    assert!(matches!(
+        panel.picture_view(&EN_US, 288.0),
+        crate::preview::PictureView::Waiting { text, .. } if text == EN_US.preview_loading
+    ));
+    panel.pump_at(Instant::now() + crate::preview::SLOW_AFTER);
+    assert!(matches!(
+        panel.picture_view(&EN_US, 288.0),
+        crate::preview::PictureView::Waiting { text, .. } if text == EN_US.preview_slow
+    ));
+    panel.pump_at(Instant::now() + crate::preview::GIVE_UP_AFTER);
+    assert_eq!(
+        panel.picture_view(&EN_US, 288.0),
+        crate::preview::PictureView::Message(
+            "The file did not answer within 20 seconds".to_string()
+        )
+    );
+    assert!(!panel.is_waiting());
+}
+
+#[test]
+fn a_picture_is_handed_to_the_window_as_bgra() {
+    assert_eq!(
+        crate::preview::bgra(&[1, 2, 3, 4, 10, 20, 30, 40]),
+        [3, 2, 1, 4, 30, 20, 10, 40]
+    );
+}
+
+/// Where the thumbnailer sandbox cannot start (stock Ubuntu 24.04), a HEIC
+/// says so in its place, in both languages, rather than nothing.
+#[test]
+fn a_picture_whose_sandbox_cannot_start_says_so_in_words() {
+    let reason = files_preview::DegradeReason::NoSandbox("bwrap cannot make a sandbox here".into());
+    assert_eq!(
+        crate::preview::degrade_message(&reason, &EN_US),
+        EN_US.preview_no_sandbox
+    );
+    assert_eq!(
+        crate::preview::degrade_message(&reason, &ZH_TW),
+        ZH_TW.preview_no_sandbox
+    );
+}
+
+/// Space on a file whose name is not UTF-8 opens that file in the large
+/// preview, not a look-alike with replacement characters.
+#[test]
+fn a_name_that_is_not_utf8_reaches_the_preview_window_as_itself() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9 #1.svg"));
+    let argument = crate::session::preview_argument(path);
+    assert!(argument.starts_with("file:///"), "{argument}");
+    assert_eq!(
+        crate::launch::decode_file_uri(argument.as_bytes()).unwrap(),
+        path
+    );
+    assert_eq!(
+        crate::session::preview_argument(std::path::Path::new("/tmp/café.svg")),
+        "/tmp/café.svg"
+    );
+}

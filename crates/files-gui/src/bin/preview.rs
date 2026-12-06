@@ -7,12 +7,14 @@
 //! image; in a PDF, Page Up / Page Down turn pages and Ctrl+F searches.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use better_ui::fluent::{self, BODY, BODY_STRONG, CAPTION};
 use files_gui::i18n::{Copy, Locale, copy};
+use files_preview::CancelToken;
 use files_preview::media::{self, AudioOut, MediaEvent, Player};
+use files_preview::service::{NewestWins, RequestId};
 use files_preview::viewer::{self, ArchiveEntry, Language, Token, ViewKind, highlight, view_kind};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -28,6 +30,10 @@ type CodeLine = (SharedString, Vec<(std::ops::Range<usize>, Token)>);
 enum Content {
     Loading,
     Image(PathBuf),
+    /// A picture the window's loader cannot show as it should be seen (HEIF,
+    /// AVIF, RAW, or a photo stored on its side), decoded at the window's
+    /// size by the one picture decoder (ticket 331).
+    Picture(Arc<RenderImage>),
     Markdown(SharedString),
     Code {
         lines: Vec<CodeLine>,
@@ -108,11 +114,23 @@ struct PreviewApp {
     search: Entity<InputState>,
     searching: bool,
     scratch: Scratch,
-    loaded: Option<mpsc::Receiver<(usize, Content)>>,
+    /// One worker for every file this window opens: a step to another
+    /// file cancels the one being read (ticket 331).
+    loader: NewestWins<LoadJob, Content>,
+    /// The job whose answer is still wanted.
+    loading: Option<RequestId>,
     locale: Locale,
     _subscriptions: Vec<Subscription>,
     _poll: Option<Task<()>>,
     _media: Task<()>,
+}
+
+/// One file for the loader to read.
+struct LoadJob {
+    file: PathBuf,
+    scratch: PathBuf,
+    locale: Locale,
+    max_frame: (u32, u32),
 }
 
 fn mime_of(path: &Path) -> Option<String> {
@@ -126,23 +144,36 @@ fn mime_of(path: &Path) -> Option<String> {
 /// document or rendering a PDF page can take seconds.
 /// `max_frame`: the window's size in pixels, which a video's frames are
 /// scaled down to fit.
-fn load(path: &Path, scratch: &Path, c: &'static Copy, max_frame: (u32, u32)) -> Content {
+fn load(
+    path: &Path,
+    scratch: &Path,
+    c: &'static Copy,
+    max_frame: (u32, u32),
+    cancel: &CancelToken,
+) -> Content {
     let mime = mime_of(path);
     match view_kind(path, mime.as_deref()) {
-        ViewKind::Image => Content::Image(path.to_path_buf()),
+        ViewKind::Image => picture(path, mime.as_deref(), c, max_frame, cancel),
         ViewKind::Markdown => match read_text(path) {
             Some((text, _)) => Content::Markdown(text.into()),
             None => Content::Message(c.preview_unreadable.into()),
         },
         ViewKind::Code(language) => code(path, Some(language), c),
         ViewKind::Text => code(path, None, c),
-        ViewKind::Pdf => pdf(path, scratch, c),
+        ViewKind::Pdf => pdf(path, scratch, c, cancel),
         ViewKind::Office => {
-            if viewer::run("soffice", &["--version".into()], Duration::from_secs(20)).is_none() {
+            if viewer::run_until(
+                "soffice",
+                &["--version".into()],
+                Duration::from_secs(20),
+                Some(cancel),
+            )
+            .is_none()
+            {
                 return Content::Message(c.preview_needs_libreoffice.into());
             }
-            match viewer::office_to_pdf(path, scratch) {
-                Some(converted) => pdf(&converted, scratch, c),
+            match viewer::office_to_pdf(path, scratch, Some(cancel)) {
+                Some(converted) => pdf(&converted, scratch, c, cancel),
                 None => Content::Message(c.preview_convert_failed.into()),
             }
         }
@@ -193,6 +224,58 @@ fn load(path: &Path, scratch: &Path, c: &'static Copy, max_frame: (u32, u32)) ->
             Some(_) => code(path, None, c),
             None => Content::Message(c.preview_not_previewable.into()),
         },
+    }
+}
+
+/// A picture: from its file through the window's loader when it shows the
+/// file as it should be seen (zooming stays sharp, a GIF animates), and
+/// otherwise decoded at the window's size.
+fn picture(
+    path: &Path,
+    mime: Option<&str>,
+    c: &'static Copy,
+    max_frame: (u32, u32),
+    cancel: &CancelToken,
+) -> Content {
+    use files_preview::picture;
+    let Some(kind) = picture::kind_of(path, mime) else {
+        return Content::Message(c.preview_unsupported_picture.into());
+    };
+    let limits = files_preview::PreviewLimits::default();
+    // The size limit first, as the pane's engine applies it: no decoder, and
+    // not GPUI's loader, sees a file over it.
+    if let Some(actual) = std::fs::metadata(path).ok().map(|meta| meta.len())
+        && actual > limits.max_source_bytes
+    {
+        return Content::Message(files_gui::preview::degrade_message(
+            &files_preview::DegradeReason::TooLarge {
+                limit: limits.max_source_bytes,
+                actual,
+            },
+            c,
+        ));
+    }
+    if picture::window_draws_as_stored(path, kind, &limits) {
+        return Content::Image(path.to_path_buf());
+    }
+    let programs =
+        files_preview::thumbnails::load_thumbnailers(&files_platform::xdg::data_dirs_from_env());
+    let edge = max_frame.0.max(max_frame.1).clamp(256, 4096);
+    match picture::decode(path, kind, edge, &limits, &programs, cancel) {
+        Ok(decoded) => {
+            let (width, height) = decoded.image.dimensions();
+            let bgra = files_gui::preview::bgra(decoded.image.as_raw());
+            match image::RgbaImage::from_raw(width, height, bgra) {
+                Some(buffer) => {
+                    Content::Picture(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+                }
+                None => Content::Message(c.preview_decode_failed.into()),
+            }
+        }
+        Err(error) => Content::Message(match error.degrade_reason() {
+            Some(reason) => files_gui::preview::degrade_message(&reason, c),
+            None => c.preview_loading.into(),
+        }),
     }
 }
 
@@ -264,16 +347,16 @@ fn code(path: &Path, language: Option<Language>, c: &'static Copy) -> Content {
     Content::Code { lines, truncated }
 }
 
-fn pdf(path: &Path, scratch: &Path, c: &'static Copy) -> Content {
-    let Some(pages) = viewer::pdf_page_count(path) else {
+fn pdf(path: &Path, scratch: &Path, c: &'static Copy, cancel: &CancelToken) -> Content {
+    let Some(pages) = viewer::pdf_page_count(path, Some(cancel)) else {
         return Content::Message(c.preview_needs_poppler.into());
     };
     Content::Pdf {
         file: path.to_path_buf(),
         pages,
         page: 1,
-        image: viewer::render_pdf_page(path, 1, 1000, scratch),
-        text: viewer::pdf_text(path),
+        image: viewer::render_pdf_page(path, 1, 1000, scratch, Some(cancel)),
+        text: viewer::pdf_text(path, Some(cancel)),
         hits: Vec::new(),
     }
 }
@@ -309,7 +392,17 @@ impl PreviewApp {
             search,
             searching: false,
             scratch: Scratch::new(),
-            loaded: None,
+            loader: NewestWins::new("files-preview-window", |job: &LoadJob, cancel| {
+                let content = load(
+                    &job.file,
+                    &job.scratch,
+                    copy(job.locale),
+                    job.max_frame,
+                    cancel,
+                );
+                (!cancel.is_cancelled()).then_some(content)
+            }),
+            loading: None,
             locale,
             _subscriptions: subscriptions,
             _poll: None,
@@ -337,49 +430,41 @@ impl PreviewApp {
         self.release_frame(window, cx);
         self.content = Content::Loading;
         self.zoom = 1.0;
-        let (sender, receiver) = mpsc::channel();
-        let file = self.current().to_path_buf();
-        let scratch = self.scratch.path().to_path_buf();
         let viewport = window.viewport_size();
         let scale = window.scale_factor();
-        let max_frame = (
-            (f32::from(viewport.width) * scale).ceil() as u32,
-            (f32::from(viewport.height) * scale).ceil() as u32,
-        );
-        let index = self.at;
-        let c = copy(self.locale);
-        std::thread::spawn(move || {
-            let _ = sender.send((index, load(&file, &scratch, c, max_frame)));
-        });
-        self.loaded = Some(receiver);
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                Timer::after(Duration::from_millis(30)).await;
-                let Ok(done) = this.update(cx, |app, cx| {
-                    let Some(receiver) = &app.loaded else {
-                        return true;
-                    };
-                    match receiver.try_recv() {
-                        Ok((index, content)) => {
+        // The loader cancels the file before this one, so stepping quickly
+        // through a folder reads the one it stops on, on one thread.
+        self.loading = Some(self.loader.request(LoadJob {
+            file: self.current().to_path_buf(),
+            scratch: self.scratch.path().to_path_buf(),
+            locale: self.locale,
+            max_frame: (
+                (f32::from(viewport.width) * scale).ceil() as u32,
+                (f32::from(viewport.height) * scale).ceil() as u32,
+            ),
+        }));
+        if self._poll.is_none() {
+            self._poll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    Timer::after(Duration::from_millis(30)).await;
+                    let alive = this.update(cx, |app, cx| {
+                        for finished in app.loader.poll() {
                             // A step taken while this one loaded wins.
-                            if index == app.at {
+                            if Some(finished.id) == app.loading
+                                && let Some(content) = finished.output
+                            {
                                 app.content = content;
-                                app.loaded = None;
+                                app.loading = None;
                                 cx.notify();
                             }
-                            true
                         }
-                        Err(mpsc::TryRecvError::Empty) => false,
-                        Err(mpsc::TryRecvError::Disconnected) => true,
+                    });
+                    if alive.is_err() {
+                        break;
                     }
-                }) else {
-                    break;
-                };
-                if done {
-                    break;
                 }
-            }
-        }));
+            }));
+        }
         cx.notify();
     }
 
@@ -461,12 +546,16 @@ impl PreviewApp {
         }
     }
 
-    /// Gives the shown video frame's texture back before the content goes.
+    /// Gives the shown video frame's or picture's texture back before the
+    /// content goes.
     fn release_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Content::Media(media) = &mut self.content
             && let Some(old) = media.frame.take()
         {
             cx.drop_image(old, Some(window));
+        }
+        if let Content::Picture(picture) = &self.content {
+            cx.drop_image(picture.clone(), Some(window));
         }
     }
 
@@ -491,7 +580,7 @@ impl PreviewApp {
             let to = to.clamp(1, *pages);
             if to != *page {
                 *page = to;
-                *image = viewer::render_pdf_page(file, to, 1000, self.scratch.path());
+                *image = viewer::render_pdf_page(file, to, 1000, self.scratch.path(), None);
                 cx.notify();
             }
         }
@@ -597,9 +686,14 @@ impl PreviewApp {
         match &self.content {
             Content::Loading => message(c.preview_loading.into()),
             Content::Message(text) => message(text.clone()),
-            Content::Image(path) => {
+            Content::Image(_) | Content::Picture(_) => {
                 let width = f32::from(viewport.width) * self.zoom;
                 let height = (f32::from(viewport.height) - 48.0) * self.zoom;
+                let source = match &self.content {
+                    Content::Picture(picture) => ImageSource::Render(picture.clone()),
+                    Content::Image(path) => ImageSource::from(path.clone()),
+                    _ => unreachable!("matched above"),
+                };
                 div()
                     .id("image")
                     .size_full()
@@ -608,7 +702,7 @@ impl PreviewApp {
                     .items_center()
                     .justify_center()
                     .child(
-                        img(path.clone())
+                        img(source)
                             .w(px(width))
                             .h(px(height))
                             .object_fit(ObjectFit::Contain),
@@ -1017,7 +1111,20 @@ impl Render for PreviewApp {
 }
 
 fn main() {
-    let Some(file) = std::env::args_os().nth(1).map(PathBuf::from) else {
+    // Drawing one SVG out of process (ticket 331): nothing else starts.
+    if let Some(code) = files_preview::svg::helper_main(&std::env::args_os().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
+    // A path that is not UTF-8 arrives as its `file://` URI
+    // (`session::preview_argument`).
+    let Some(file) = std::env::args_os().nth(1).map(|argument| {
+        use std::os::unix::ffi::OsStrExt;
+        match argument.as_bytes().starts_with(b"file:") {
+            true => files_gui::launch::decode_file_uri(argument.as_bytes())
+                .unwrap_or_else(|_| PathBuf::from(&argument)),
+            false => PathBuf::from(argument),
+        }
+    }) else {
         eprintln!("usage: better-files-preview <file>");
         std::process::exit(2);
     };

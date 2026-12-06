@@ -7,18 +7,33 @@ license.workspace = true
 
 [dependencies]
 app-catalog-core.workspace = true
+# The installed thumbnailers' programs are found the way every desktop
+# entry's are (`HostProbe`, `try_exec_found`).
+app-catalog-platform.workspace = true
+# The sandbox's arguments and filters, shared with its launcher (ADR 0049).
+files-sandbox.workspace = true
 # The one `file://` spelling (better_core::uri).
 better-core.workspace = true
 thiserror.workspace = true
-# Only the four formats a file manager actually meets first. Every one of them
-# is already in the workspace lockfile, so this adds no package to the build;
-# it narrows which decoders are compiled in, which is the point.
+# The pictures people have (ticket 331, `picture::KINDS`). Every one of these
+# decoders is already compiled into each Better OS window, because GPUI turns
+# the same features on, so this adds no package to the build; the formats
+# that are not photographs (EXR, HDR, QOI, PNM, TGA, DDS) stay off here.
 image = { version = "0.25", default-features = false, features = [
     "png",
     "jpeg",
     "gif",
     "bmp",
+    "webp",
+    "tiff",
+    "ico",
 ] }
+# SVG, drawn by the renderer GPUI already links (MIT or Apache-2.0), with no
+# fonts and no raster decoders of its own.
+resvg = { version = "0.46", default-features = false }
+# Counts what an SVG stands for, every `<use>` expanded, before usvg builds
+# it; the same XML parser usvg uses (already in the lockfile).
+roxmltree = "0.21"
 
 # The shared thumbnail cache names a thumbnail by the MD5 of the file's URI
 # and keeps the file's mtime in a PNG text chunk (freedesktop thumbnail
@@ -53,3 +68,10 @@ test-prerequisites.workspace = true
 [[bench]]
 name = "preview"
 harness = false
+
+# The drawing helper alone, for this crate's tests (Better Files' programs are
+# their own helper). Not packaged.
+[[bin]]
+name = "files-preview-svg-helper"
+path = "src/bin/svg_helper.rs"
+test = false

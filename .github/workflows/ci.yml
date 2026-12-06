@@ -60,6 +60,14 @@ jobs:
         #   librsvg2-common (the SVG loader): monitor-tray's
         #   `picture` tests draw the taskbar picture with librsvg, as GNOME
         #   Shell does (ticket 295).
+        # - bubblewrap (`bwrap`): files-preview's thumbnailer tests, which run
+        #   every installed thumbnailer only inside it (ticket 331):
+        #   `heif_avif_and_raw_are_decoded_by_the_installed_thumbnailer`,
+        #   `a_heic_named_jpg_goes_to_the_heif_thumbnailer`,
+        #   `a_thumbnailer_that_hangs_is_ended_when_the_selection_moves_on`,
+        #   `a_thumbnailer_sees_only_its_input_and_its_output_folder`,
+        #   `a_picture_nothing_here_can_decode_is_not_marked_as_failed`, and the
+        #   two thumbnailer tests in `thumbnails.rs`.
         # The ubuntu-24.04 image already ships dbus and locales (and dpkg), so
         # taking those off this line would not turn CI red; the line names
         # them so the dependency is written down. The runner itself gives the
@@ -71,7 +79,7 @@ jobs:
         # next step prints the runner's limit).
         run: |
           for attempt in 1 2 3 4 5; do
-            if sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good dbus dconf-service gjs locales language-pack-gnome-zh-hant-base gvfs-backends gvfs-fuse openssh-server samba poppler-utils libgdk-pixbuf2.0-bin librsvg2-common; then
+            if sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good dbus dconf-service gjs locales language-pack-gnome-zh-hant-base gvfs-backends gvfs-fuse openssh-server samba poppler-utils libgdk-pixbuf2.0-bin librsvg2-common bubblewrap; then
               exit 0
             fi
             echo "apt attempt $attempt failed; waiting before the next" >&2
@@ -87,9 +95,88 @@ jobs:
       # from the log rather than guessed.
       - name: Show the memory lock limit
         run: ulimit -l
+      # The thumbnailer tests need bubblewrap to make a sandbox. A stock
+      # Ubuntu 24.04 (this runner) sets kernel.apparmor_restrict_unprivileged_userns
+      # to 1 (/usr/lib/sysctl.d/10-apparmor.conf) and ships no AppArmor profile
+      # for /usr/bin/bwrap, so the user namespace bubblewrap makes is confined
+      # by `unprivileged_userns`, which denies every capability, and bubblewrap
+      # fails at its first privileged step (the loopback: "Failed
+      # RTM_NEWADDR: Operation not permitted"; mounting would fail next). The
+      # first line shows that, and must fail: Better Files then runs no
+      # thumbnailer and says the sandbox cannot start, which
+      # `a_bubblewrap_that_cannot_make_the_sandbox_runs_nothing` checks with
+      # stand-ins. The restriction is then lifted on this throwaway runner, as
+      # Zorin OS 18 ships it (/etc/sysctl.d/20-apparmor-zorin.conf), so the
+      # tests that need a working sandbox run it for real. On a stock Ubuntu
+      # 24.04 desktop the sandbox is made through the launcher and its
+      # AppArmor profile instead (ADR 0049), which the step after the build
+      # checks under the restored stock policy (ticket 331).
+      - name: Show that stock Ubuntu's policy stops bubblewrap, then lift it
+        run: |
+          if bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true; then
+            echo "bubblewrap made a sandbox under the stock policy: the runner is not what this step describes" >&2
+            exit 1
+          fi
+          echo "bubblewrap cannot make a sandbox under the stock policy, as expected"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true && echo "bubblewrap works"
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace
       - run: cargo build --workspace
+      # Ticket 331, ADR 0049: on this runner's stock Ubuntu 24.04 policy
+      # (restored here for the step), bubblewrap run directly cannot make the
+      # sandbox, and the launcher installed where its AppArmor profile names
+      # it, with the profile loaded, can. This is the one place the profile
+      # is seen working under the real restriction; the policy is lifted
+      # again afterwards, as the step above did, for the other tests.
+      - name: The launcher's AppArmor profile makes the sandbox under the stock policy
+        run: |
+          set -eu
+          # The runner's shell holds descriptors of its own open (142, 145):
+          # the launcher refuses any beyond the standard three, as Better
+          # Files hands it none, so each run closes them first.
+          bare() (
+            for fd in $(ls "/proc/$BASHPID/fd"); do
+              if [ "$fd" -gt 2 ]; then eval "exec $fd>&-"; fi
+            done
+            exec "$@"
+          )
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build -p files-sandbox --bin better-files-sandbox --target "$host" --target-dir target/static
+          launcher="target/static/$host/debug/better-files-sandbox"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo install -D -m 0755 "$launcher" /usr/libexec/better-files/sandbox
+          sudo apparmor_parser -r -W packaging/apparmor/better-files-sandbox
+          if bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true; then
+            echo "bubblewrap made a sandbox directly under the stock policy" >&2
+            exit 1
+          fi
+          bare /usr/libexec/better-files/sandbox probe
+          echo "the launcher made the sandbox under the stock policy"
+          if bare "$launcher" probe; then
+            echo "the launcher outside its profile's path made a sandbox" >&2
+            exit 1
+          fi
+          # Under the profile, nothing but the sandbox: a user namespace of
+          # its own inside is refused by the filter the launcher makes, and a
+          # filter or any descriptor from the caller is refused outright.
+          if bare /usr/libexec/better-files/sandbox helper --program /usr/bin/unshare -- -r /usr/bin/true; then
+            echo "unshare -r ran inside the launcher's sandbox" >&2
+            exit 1
+          fi
+          printf '\006\000\000\000\000\000\377\177' > "$RUNNER_TEMP/allow-all.bpf"
+          if bare sh -c 'exec 3< "$1"; exec /usr/libexec/better-files/sandbox probe' sh "$RUNNER_TEMP/allow-all.bpf"; then
+            echo "the launcher ran with a descriptor from its caller" >&2
+            exit 1
+          fi
+          if bare /usr/libexec/better-files/sandbox probe --seccomp-fd 0; then
+            echo "the launcher accepted a filter option" >&2
+            exit 1
+          fi
+          echo "the launcher refused what it must"
+          sudo apparmor_parser -R packaging/apparmor/better-files-sandbox
+          sudo rm -f /usr/libexec/better-files/sandbox
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # A test that cannot run here prints `better-os-test-skipped:` and
       # passes, and under CI fails instead (`test_prerequisites`, ticket 177).
@@ -258,6 +345,10 @@ jobs:
           bash packaging/tests/before-removal-accounts.test.sh
           shellcheck packaging/tests/account-scripts.test.sh
           bash packaging/tests/account-scripts.test.sh
+          sh -n packaging/maintainer/apparmor-sandbox.sh
+          shellcheck --shell=sh packaging/maintainer/apparmor-sandbox.sh
+          shellcheck packaging/tests/apparmor-sandbox.test.sh
+          bash packaging/tests/apparmor-sandbox.test.sh
           sh -n packaging/maintainer/files-activation.sh
           shellcheck --shell=sh packaging/maintainer/files-activation.sh
           shellcheck packaging/tests/files-activation.test.sh

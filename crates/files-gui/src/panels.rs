@@ -587,14 +587,45 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let inner = self.preview_column(cx);
+        let inner = self.preview_column(window, cx);
         self.side_slot(inner, window, cx)
     }
 
-    fn preview_column(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The preview pane's picture, as a texture made once per picture
+    /// (ticket 331): RGBA from the preview worker, swizzled to the BGRA a
+    /// `RenderImage` holds. The texture it replaces is given back.
+    fn preview_texture(
+        &mut self,
+        generation: u64,
+        image: &files_preview::ImagePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<RenderImage>> {
+        if let Some((made, texture)) = &self.preview_picture
+            && *made == generation
+        {
+            return Some(texture.clone());
+        }
+        let bgra = crate::preview::bgra(&image.rgba);
+        let buffer = ::image::RgbaImage::from_raw(image.width, image.height, bgra)?;
+        let texture = std::sync::Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)]));
+        if let Some((_, old)) = self.preview_picture.replace((generation, texture.clone())) {
+            cx.drop_image(old, Some(window));
+        }
+        Some(texture)
+    }
+
+    fn preview_column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use better_ui::fluent::{self, BODY, BODY_STRONG, CAPTION};
         let c = crate::i18n::copy(self.locale());
         let p = fluent::palette(cx);
+        // The pane's inner width (16px each side), and its size in device
+        // pixels, which sets the size pictures are decoded at.
+        let inner_width =
+            (self.pane_edge_width(crate::render::PaneEdgeKind::Preview) - 32.0).max(1.0);
+        self.session
+            .preview
+            .set_device_width(inner_width * window.scale_factor());
         let mut column = v_flex()
             .id("preview-pane")
             .size_full()
@@ -607,6 +638,84 @@ impl FilesApp {
             // The side slot draws the fill and edge (ticket 141).
             .border_color(gpui::transparent_black())
             .child(fluent::label(c.preview, CAPTION, p.text_secondary));
+
+        // A picture first, the information under it (ticket 331). The place
+        // is held by a box while the picture is read (its shape is known only
+        // once the worker has read it), and a picture that cannot be shown
+        // says why there.
+        let picture = match self.session.preview.picture_view(c, inner_width) {
+            crate::preview::PictureView::None => None,
+            crate::preview::PictureView::Waiting {
+                width,
+                height,
+                text,
+            } => Some(
+                div()
+                    .id("preview-picture")
+                    .w(px(width))
+                    .h(px(height))
+                    .flex_none()
+                    .rounded(px(6.0))
+                    .bg(p.subtle_fill)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(fluent::label(text, CAPTION, p.text_secondary))
+                    .into_any_element(),
+            ),
+            crate::preview::PictureView::Picture {
+                image,
+                width,
+                height,
+                generation,
+            } => {
+                // Copied only when the picture changed; the texture made
+                // from it is kept until then.
+                let fresh = self
+                    .preview_picture
+                    .as_ref()
+                    .is_none_or(|(made, _)| *made != generation)
+                    .then(|| image.clone());
+                let texture = match fresh {
+                    Some(image) => self.preview_texture(generation, &image, window, cx),
+                    None => self
+                        .preview_picture
+                        .as_ref()
+                        .map(|(_, texture)| texture.clone()),
+                };
+                texture.map(|texture| {
+                    h_flex()
+                        .id("preview-picture")
+                        .w(px(inner_width))
+                        .flex_none()
+                        .justify_center()
+                        .child(
+                            img(ImageSource::Render(texture))
+                                .w(px(width))
+                                .h(px(height))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element()
+                })
+            }
+            crate::preview::PictureView::Message(text) => Some(
+                div()
+                    .id("preview-picture")
+                    .w(px(inner_width))
+                    .flex_none()
+                    .rounded(px(6.0))
+                    .bg(p.subtle_fill)
+                    .p(px(12.0))
+                    .child(fluent::label(text, BODY, p.text_secondary))
+                    .into_any_element(),
+            ),
+        };
+        if picture.is_none()
+            && let Some((_, old)) = self.preview_picture.take()
+        {
+            cx.drop_image(old, Some(window));
+        }
+        column = column.children(picture);
 
         // The details, as folio's pane has them: what it is, how big, when it
         // changed, what opens it, and for something in the Trash where it
@@ -699,11 +808,9 @@ impl FilesApp {
         };
         match preview.as_ref() {
             files_preview::Preview::Image(image) => {
+                // The picture itself is at the top of the pane.
                 column = column.child(fluent::label(
-                    format!(
-                        "{} · {} {} × {}",
-                        image.format, c.preview_dimensions, image.source_width, image.source_height
-                    ),
+                    crate::preview::dimensions_line(image, c),
                     BODY,
                     p.text_primary,
                 ));
@@ -789,6 +896,11 @@ impl FilesApp {
                     ));
                 }
             }
+            files_preview::Preview::Metadata(_)
+                if !matches!(
+                    self.session.preview.picture_view(c, inner_width),
+                    crate::preview::PictureView::None
+                ) => {}
             files_preview::Preview::Metadata(meta) => {
                 column = column.child(fluent::label(
                     crate::preview::degrade_message(&meta.reason, c),

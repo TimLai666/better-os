@@ -3909,10 +3909,13 @@ impl FilesSession {
     /// program of its own (`better-files-preview`, beside this one), so a
     /// file that upsets a decoder never takes the file manager down.
     pub fn open_preview_window(&mut self) {
+        // The argument is text; a path that is not UTF-8 goes as its
+        // `file://` URI, whose escapes keep its bytes, and the preview
+        // decodes it back (`launch::decode_file_uri`).
         let Some(path) = self
             .focused_entry()
             .and_then(Entry::as_local_path)
-            .map(|path| path.as_path().to_string_lossy().into_owned())
+            .map(|path| preview_argument(path.as_path()))
         else {
             self.notice = Some(Notice::Command(CommandRefusal::NothingToActOn));
             return;
@@ -4217,5 +4220,14 @@ pub(crate) fn auto_mount_reason(
             .auto_reason_mount_failed
             .replace("{detail}", &crate::errors::explain(detail, c)),
         SetOutcome::Failed(detail) => crate::errors::explain(detail, c),
+    }
+}
+
+/// How a path is handed to the large preview program: as itself when it is
+/// UTF-8, otherwise as its `file://` URI, so its bytes arrive unchanged.
+pub fn preview_argument(path: &std::path::Path) -> String {
+    match path.to_str() {
+        Some(text) => text.to_string(),
+        None => better_core::uri::file_uri(path),
     }
 }

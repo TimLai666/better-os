@@ -887,6 +887,34 @@ GUI or dependency compiles when the relevant command was not executed.
   `engineering/specs/files-preview-policy.md` states what each one does and does not buy. A
   real sandbox means a separate process with a seccomp profile, and it is the
   right shape before preview grows beyond image and text.
+- What is a picture is `files_preview::picture::KINDS` and nothing else
+  (ticket 331): the preview pane, the large preview window and the grid's
+  thumbnails all ask it, and `crates/files-preview/tests/pictures.rs` fails
+  on a list of their own. HEIF/HEIC, AVIF and camera RAW are not linked; they
+  are decoded by the thumbnailer the system installed for the type, out of
+  process, and without one the pane says the picture cannot be previewed.
+  Every installed thumbnailer, the grid's included, runs only in bubblewrap
+  (`files_preview::sandbox`, gnome-desktop's binds and seccomp filter) and
+  only from a root-owned `.thumbnailer` file; never add a path that runs one
+  outside it. An SVG file being previewed (the pane, the large preview window,
+  the grid's thumbnails) is never parsed or drawn in a window's process: it
+  goes to the drawing helper (`files_preview::svg`, Better Files' own program with
+  `--better-files-draw-svg`, which both programs' `main` handle first), and
+  GPUI's loader is never handed a file's SVG; the kit's own icons and
+  desktop entries' `Icon=` paths still go through GPUI's `img()`. On stock Ubuntu 24.04 bubblewrap
+  alone cannot make the sandbox (AppArmor's user-namespace restriction), so
+  every sandbox is made through the launcher
+  `/usr/libexec/better-files/sandbox` (crate `files-sandbox`), the one
+  program the `better-files-sandbox` AppArmor profile lets make a user
+  namespace (owner, 2026-12-06, ADR 0049); its security review is
+  `engineering/specs/files-sandbox-launcher-security.md`, and a change to
+  the launcher's requests, its arguments, the profile or its maintainer
+  scripts updates that review in the same commit. Widening the profile, or
+  giving Better Files itself one, needs a new ADR. Where neither the
+  launcher nor bubblewrap makes the sandbox, nothing runs unsandboxed. Whether `better-files` recommends those thumbnailers is the
+  owner's decision. No real HEIC or RAW file has been through it on this
+  machine; the path is tested with a stand-in thumbnailer, and a real AVIF
+  went through `heif-thumbnailer`.
 - No Better Files performance claim may name Nautilus, COSMIC Files, or Windows
   File Explorer. `cargo bench -p files-gui --bench files_suite` measures Better
   Files against itself on one machine with a warm page cache, and the copy

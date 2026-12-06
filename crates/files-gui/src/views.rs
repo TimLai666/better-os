@@ -121,15 +121,16 @@ impl Thumbnails {
                 .spawn(move || {
                     for (file, mime) in receiver {
                         let size = files_preview::thumbnails::ThumbSize::Large;
-                        // The four image types decoded here; anything else
-                        // goes to an installed thumbnailer, which is given
-                        // ten seconds.
-                        let decodable = matches!(
-                            mime.as_str(),
-                            "image/png" | "image/jpeg" | "image/gif" | "image/bmp"
-                        );
+                        // The pictures decoded here, by the one list the
+                        // preview pane uses (ticket 331); anything else goes
+                        // to an installed thumbnailer, which is given ten
+                        // seconds.
+                        let decodable = files_preview::picture::kind_of(&file, Some(&mime))
+                            .is_some_and(|kind| {
+                                kind.decoding() != files_preview::picture::Decoding::Installed
+                            });
                         let made = if decodable {
-                            cache.make(&file, size)
+                            cache.make(&file, size, &thumbnailers)
                         } else {
                             cache.make_with(&file, &mime, size, &thumbnailers)
                         };

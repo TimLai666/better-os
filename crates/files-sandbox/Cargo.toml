@@ -1,0 +1,23 @@
+[package]
+name = "files-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The bubblewrap arguments and seccomp filters of Better Files' sandbox, and
+# the launcher the `better-files-sandbox` AppArmor profile names (ticket 331,
+# ADR 0049). Nothing but libc, so the launcher stays small enough to read.
+[dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "better-files-sandbox"
+path = "src/main.rs"
+test = false
+
+[dev-dependencies]
+tempfile.workspace = true
+# A missing program is a skip on a developer's machine and a failure
+# under CI (ticket 177).
+test-prerequisites.workspace = true

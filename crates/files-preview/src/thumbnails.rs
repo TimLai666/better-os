@@ -125,10 +125,20 @@ impl ThumbnailCache {
         Lookup::Missing
     }
 
-    /// Makes the thumbnail of an image file at `size`, writing it where the
-    /// standard says, or a fail marker when the file cannot be decoded.
-    /// Returns the thumbnail's path, or `None` when there is none.
-    pub fn make(&self, file: &Path, size: ThumbSize) -> Option<PathBuf> {
+    /// Makes the thumbnail of a picture ([`crate::picture`]) at `size`,
+    /// upright and within the preview's limits, writing it where the
+    /// standard says. `thumbnailers` decode the kinds this build does not
+    /// link (a `.jpg` that is really a HEIC included). A file that was tried
+    /// and could not be decoded gets a fail marker; one nothing here can
+    /// decode (no thumbnailer for it, no sandbox to run one in) gets none, so
+    /// it is tried again once one is installed. Returns the thumbnail's
+    /// path, or `None` when there is none.
+    pub fn make(
+        &self,
+        file: &Path,
+        size: ThumbSize,
+        thumbnailers: &[Thumbnailer],
+    ) -> Option<PathBuf> {
         if file.starts_with(&self.root) {
             return None;
         }
@@ -138,10 +148,24 @@ impl ThumbnailCache {
         }
         let mtime = metadata.mtime();
         let uri = file_uri(file);
-        let decoded = image::ImageReader::open(file)
-            .ok()
-            .and_then(|reader| reader.with_guessed_format().ok())
-            .and_then(|reader| reader.decode().ok());
+        let kind = crate::picture::kind_of(file, None).unwrap_or(crate::picture::PictureKind::Png);
+        let decoded = match crate::picture::decode(
+            file,
+            kind,
+            size.edge(),
+            &crate::PreviewLimits::default(),
+            thumbnailers,
+            &crate::CancelToken::new(),
+        ) {
+            Ok(decoded) => Some(decoded),
+            Err(
+                crate::picture::PictureError::Unavailable
+                | crate::picture::PictureError::NoSandbox(_)
+                | crate::picture::PictureError::Stopped(_)
+                | crate::picture::PictureError::Cancelled,
+            ) => return None,
+            Err(_) => None,
+        };
         let Some(decoded) = decoded else {
             let marker = self
                 .root
@@ -152,14 +176,8 @@ impl ThumbnailCache {
             let _ = write_png(&marker, &pixel, &uri, mtime);
             return None;
         };
-        let edge = size.edge();
-        let small = if decoded.width() > edge || decoded.height() > edge {
-            decoded.thumbnail(edge, edge)
-        } else {
-            decoded
-        };
         let path = self.path_for(&uri, size);
-        write_png(&path, &small.to_rgba8(), &uri, mtime).ok()?;
+        write_png(&path, &decoded.image, &uri, mtime).ok()?;
         Some(path)
     }
 }
@@ -325,23 +343,41 @@ fn split_words(value: &str) -> Vec<String> {
 }
 
 /// Every thumbnailer in `<data dir>/thumbnailers` of each data directory,
-/// the first directory winning for a type.
+/// the first directory winning for a type, that may be run: its file is
+/// trusted ([`trusted`], owned by root) and the programs its `TryExec` and
+/// `Exec` name are found where the sandbox will look for them
+/// ([`SANDBOX_PATH`]).
 pub fn load_thumbnailers(data_dirs: &[PathBuf]) -> Vec<Thumbnailer> {
+    load_thumbnailers_owned_by(data_dirs, 0)
+}
+
+/// [`load_thumbnailers`] trusting files owned by `owner` instead of root:
+/// tests, whose fixtures are their own.
+pub fn load_thumbnailers_owned_by(data_dirs: &[PathBuf], owner: u32) -> Vec<Thumbnailer> {
+    let probe = InsideSandbox(app_catalog_platform::HostProbe::with_path(Some(
+        SANDBOX_PATH,
+    )));
     let mut found = Vec::new();
     for dir in data_dirs {
-        let Ok(entries) = fs::read_dir(dir.join("thumbnailers")) else {
+        let folder = dir.join("thumbnailers");
+        if !trusted(&folder, owner) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&folder) else {
             continue;
         };
         let mut files: Vec<PathBuf> = entries
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "thumbnailer"))
+            .filter(|path| trusted(path, owner))
             .collect();
         files.sort();
         for file in files {
             if let Some(thumbnailer) = fs::read_to_string(&file)
                 .ok()
                 .and_then(|text| parse_thumbnailer(&text))
+                .filter(|thumbnailer| thumbnailer.runs_with(&probe))
             {
                 found.push(thumbnailer);
             }
@@ -350,17 +386,91 @@ pub fn load_thumbnailers(data_dirs: &[PathBuf]) -> Vec<Thumbnailer> {
     found
 }
 
+/// Programs found where the sandbox can run them: on [`SANDBOX_PATH`] by
+/// name, or named by an absolute path under `/usr` or `/bin`. An absolute
+/// `Exec` or `TryExec` elsewhere (`/opt/...`, a home folder) resolves on the
+/// host and is not there inside the sandbox, so it is refused before it is
+/// ever run.
+struct InsideSandbox(app_catalog_platform::HostProbe);
+
+impl app_catalog_core::record::ExecutableProbe for InsideSandbox {
+    fn resolve(&self, program: &str) -> Option<PathBuf> {
+        self.0
+            .resolve(program)
+            .filter(|path| path.starts_with("/usr/") || path.starts_with("/bin/"))
+    }
+}
+
+/// Where a sandboxed thumbnailer's programs are looked for: the sandbox
+/// sees `/usr` and nothing else of the host's programs.
+pub const SANDBOX_PATH: &str = "/usr/bin:/bin";
+
+/// Whether a thumbnailer file, or its folder, may be trusted: a regular file
+/// or folder (not a link) owned by `owner` (root outside tests) that nobody
+/// else can write. A `.thumbnailer` file names a program to run on every
+/// file of its types, so one the person, another user, or a program running
+/// as the person could have written is not read: that excludes
+/// `~/.local/share/thumbnailers` and a user's Flatpak exports, which GNOME
+/// reads.
+pub fn trusted(path: &Path, owner: u32) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        (meta.is_file() || meta.is_dir()) && meta.uid() == owner && meta.mode() & 0o022 == 0
+    })
+}
+
 impl Thumbnailer {
-    /// The words to run for `file`, writing `output` at `size` pixels.
+    /// Whether the programs it names are there to run: its `TryExec`, by the
+    /// rule every desktop entry follows (`app_catalog_core::try_exec_found`),
+    /// and its `Exec`'s program, both found on `probe`'s path.
+    pub fn runs_with(&self, probe: &dyn app_catalog_core::record::ExecutableProbe) -> bool {
+        let try_exec_ok = app_catalog_core::record::try_exec_found(
+            |key| {
+                (key == "TryExec")
+                    .then_some(self.try_exec.as_deref())
+                    .flatten()
+            },
+            probe,
+        )
+        .unwrap_or(true);
+        try_exec_ok
+            && self
+                .exec
+                .first()
+                .is_some_and(|program| probe.resolve(program).is_some())
+    }
+
+    /// The words to run for `file`, writing `output` at `size` pixels: each
+    /// field code replaced in one pass from the left, so a `%s` inside the
+    /// file's own name stays as it is.
     pub fn command(&self, file: &Path, output: &Path, size: u32) -> Vec<String> {
+        let uri = file_uri(file);
+        let input = file.to_string_lossy();
+        let output = output.to_string_lossy();
+        let size = size.to_string();
         self.exec
             .iter()
             .map(|word| {
-                word.replace("%u", &file_uri(file))
-                    .replace("%i", &file.to_string_lossy())
-                    .replace("%o", &output.to_string_lossy())
-                    .replace("%s", &size.to_string())
-                    .replace("%%", "%")
+                let mut filled = String::with_capacity(word.len());
+                let mut characters = word.chars();
+                while let Some(character) = characters.next() {
+                    if character != '%' {
+                        filled.push(character);
+                        continue;
+                    }
+                    match characters.next() {
+                        Some('u') => filled.push_str(&uri),
+                        Some('i') => filled.push_str(&input),
+                        Some('o') => filled.push_str(&output),
+                        Some('s') => filled.push_str(&size),
+                        Some('%') => filled.push('%'),
+                        Some(other) => {
+                            filled.push('%');
+                            filled.push(other);
+                        }
+                        None => filled.push('%'),
+                    }
+                }
+                filled
             })
             .collect()
     }
@@ -388,19 +498,27 @@ impl ThumbnailCache {
         let metadata = fs::metadata(file).ok()?;
         let mtime = metadata.mtime();
         let uri = file_uri(file);
-        // A folder of its own (mode 0700, a name nobody can guess), so no
-        // other user can put a file or a link where the thumbnailer writes.
-        // It goes, with whatever is in it, when this returns.
-        let folder = tempfile::Builder::new()
-            .prefix("better-files-thumb-")
-            .permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
-            .tempdir()
-            .ok()?;
-        let scratch = folder.path().join("thumbnail.png");
-        let words = thumbnailer.command(file, &scratch, size.edge());
-        let ran = run_with_timeout(&words, THUMBNAILER_TIMEOUT);
-        let picture = ran.then(|| image::open(&scratch).ok()).flatten();
-        drop(folder);
+        let picture =
+            match run_thumbnailer(thumbnailer, file, size.edge(), THUMBNAILER_TIMEOUT, None) {
+                Ok((_folder, png)) => crate::picture::decode(
+                    &png,
+                    crate::picture::PictureKind::Png,
+                    size.edge(),
+                    &crate::PreviewLimits::default(),
+                    &[],
+                    &crate::CancelToken::new(),
+                )
+                .ok(),
+                // Never run: nothing to remember about the file.
+                Err(
+                    crate::sandbox::RunError::NoSandbox(_)
+                    | crate::sandbox::RunError::TimedOut
+                    | crate::sandbox::RunError::Cancelled,
+                ) => {
+                    return None;
+                }
+                Err(crate::sandbox::RunError::Failed) => None,
+            };
         let Some(picture) = picture else {
             let marker = self
                 .root
@@ -410,47 +528,46 @@ impl ThumbnailCache {
             let _ = write_png(&marker, &image::RgbaImage::new(1, 1), &uri, mtime);
             return None;
         };
-        let edge = size.edge();
-        let picture = if picture.width() > edge || picture.height() > edge {
-            picture.thumbnail(edge, edge)
-        } else {
-            picture
-        };
         let path = self.path_for(&uri, size);
-        write_png(&path, &picture.to_rgba8(), &uri, mtime).ok()?;
+        write_png(&path, &picture.image, &uri, mtime).ok()?;
         Some(path)
     }
 }
 
-/// Runs `words` and waits at most `limit`; true when it exited with success.
-fn run_with_timeout(words: &[String], limit: std::time::Duration) -> bool {
-    let Some((program, arguments)) = words.split_first() else {
-        return false;
-    };
-    use std::os::unix::process::CommandExt;
-    let Ok(mut child) = std::process::Command::new(program)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // Its own group, so a timeout ends what it started too.
-        .process_group(0)
-        .spawn()
-    else {
-        return false;
-    };
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() > limit => {
-                crate::viewer::end_group(&mut child);
-                return false;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => return false,
-        }
-    }
+/// Runs an installed thumbnailer for `file` in the sandbox
+/// ([`crate::sandbox`]): its words as a list, never a shell, filled in with
+/// the paths it sees there, and stopped with everything it started after
+/// `limit` or when `cancel` is set. Returns the private folder, which removes
+/// itself when dropped, and the PNG it wrote.
+pub fn run_thumbnailer(
+    thumbnailer: &Thumbnailer,
+    file: &Path,
+    size: u32,
+    limit: std::time::Duration,
+    cancel: Option<&crate::CancelToken>,
+) -> Result<(tempfile::TempDir, PathBuf), crate::sandbox::RunError> {
+    run_thumbnailer_with(
+        Path::new(crate::sandbox::BWRAP),
+        thumbnailer,
+        file,
+        size,
+        limit,
+        cancel,
+    )
+}
+
+/// [`run_thumbnailer`] with bubblewrap at `bwrap`.
+pub fn run_thumbnailer_with(
+    bwrap: &Path,
+    thumbnailer: &Thumbnailer,
+    file: &Path,
+    size: u32,
+    limit: std::time::Duration,
+    cancel: Option<&crate::CancelToken>,
+) -> Result<(tempfile::TempDir, PathBuf), crate::sandbox::RunError> {
+    let inside = PathBuf::from(crate::sandbox::input_inside(file));
+    let words = thumbnailer.command(&inside, Path::new(crate::sandbox::OUTPUT_INSIDE), size);
+    crate::sandbox::run(bwrap, &words, file, limit, cancel)
 }
 
 #[cfg(test)]
@@ -486,7 +603,9 @@ mod tests {
         picture(&photo, 600, 300);
         assert_eq!(cache.lookup(&photo, ThumbSize::Large), Lookup::Missing);
 
-        let made = cache.make(&photo, ThumbSize::Large).expect("a thumbnail");
+        let made = cache
+            .make(&photo, ThumbSize::Large, &[])
+            .expect("a thumbnail");
         assert_eq!(made, cache.path_for(&file_uri(&photo), ThumbSize::Large));
         assert_eq!(
             cache.lookup(&photo, ThumbSize::Large),
@@ -509,7 +628,7 @@ mod tests {
         let cache = ThumbnailCache::at(root.path().join("thumbnails"));
         let photo = root.path().join("photo.png");
         picture(&photo, 64, 64);
-        cache.make(&photo, ThumbSize::Normal).unwrap();
+        cache.make(&photo, ThumbSize::Normal, &[]).unwrap();
         // The file changes: a different mtime.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
         fs::File::options()
@@ -527,7 +646,7 @@ mod tests {
         let cache = ThumbnailCache::at(root.path().join("thumbnails"));
         let broken = root.path().join("broken.png");
         fs::write(&broken, b"not a png").unwrap();
-        assert_eq!(cache.make(&broken, ThumbSize::Normal), None);
+        assert_eq!(cache.make(&broken, ThumbSize::Normal, &[]), None);
         assert_eq!(cache.lookup(&broken, ThumbSize::Normal), Lookup::Failed);
         assert!(
             root.path()
@@ -544,7 +663,7 @@ mod tests {
         let inside = root.path().join("thumbnails/normal/x.png");
         fs::create_dir_all(inside.parent().unwrap()).unwrap();
         picture(&inside, 10, 10);
-        assert_eq!(cache.make(&inside, ThumbSize::Normal), None);
+        assert_eq!(cache.make(&inside, ThumbSize::Normal, &[]), None);
     }
 
     #[test]
@@ -569,32 +688,45 @@ mod tests {
         assert!(parse_thumbnailer("[Thumbnailer Entry]\nExec=x\n").is_none());
     }
 
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
+    /// Whether bubblewrap can make a sandbox here: a skip on a developer's
+    /// machine without it, a failure under CI.
+    macro_rules! require_sandbox {
+        () => {
+            test_prerequisites::require!(
+                "bwrap (bubblewrap) able to make a sandbox",
+                crate::sandbox::usable(Path::new(crate::sandbox::BWRAP))
+            )
+        };
+    }
+
+    /// A stand-in thumbnailer: `/bin/sh -c SCRIPT` (never a file the test
+    /// wrote), with `$1` the input and `$2` the output as it sees them.
+    fn shell(script: &str, mime: &str) -> Thumbnailer {
+        Thumbnailer {
+            try_exec: None,
+            exec: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                script.into(),
+                "thumbnailer".into(),
+                "%i".into(),
+                "%o".into(),
+            ],
+            mime_types: vec![mime.into()],
+        }
     }
 
     #[test]
     fn an_installed_thumbnailer_fills_the_cache_and_a_slow_one_is_stopped() {
+        require_sandbox!();
         let root = tempfile::tempdir().unwrap();
         let cache = ThumbnailCache::at(root.path().join("thumbnails"));
+        // The "document" is a picture, which the stand-in copies to %o.
         let document = root.path().join("doc.pdf");
-        fs::write(&document, b"%PDF-1.4 not really").unwrap();
-        // A stand-in thumbnailer that copies a ready picture to %o.
-        let ready = root.path().join("ready.png");
-        picture(&ready, 300, 400);
-        let good = script(
-            root.path(),
-            "good",
-            &format!("cp '{}' \"$2\"", ready.display()),
-        );
-        let thumbnailers = vec![Thumbnailer {
-            try_exec: None,
-            exec: vec![good.display().to_string(), "%u".into(), "%o".into()],
-            mime_types: vec!["application/pdf".into()],
-        }];
+        let drawn = root.path().join("drawn.png");
+        picture(&drawn, 300, 400);
+        fs::rename(&drawn, &document).unwrap();
+        let thumbnailers = vec![shell("cp \"$1\" \"$2\"", "application/pdf")];
         let made = cache
             .make_with(
                 &document,
@@ -615,17 +747,18 @@ mod tests {
 
         let slow_doc = root.path().join("slow.pdf");
         fs::write(&slow_doc, b"x").unwrap();
-        let slow = script(root.path(), "slow", "sleep 30");
-        let slow = Thumbnailer {
-            try_exec: None,
-            exec: vec![slow.display().to_string(), "%o".into()],
-            mime_types: vec!["application/pdf".into()],
-        };
         let started = std::time::Instant::now();
-        assert!(!run_with_timeout(
-            &slow.command(&slow_doc, Path::new("/dev/null"), 128),
-            std::time::Duration::from_millis(300)
-        ));
+        assert_eq!(
+            run_thumbnailer(
+                &shell("sleep 30", "application/pdf"),
+                &slow_doc,
+                128,
+                std::time::Duration::from_millis(500),
+                None
+            )
+            .map(|_| ()),
+            Err(crate::sandbox::RunError::TimedOut)
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
@@ -633,42 +766,122 @@ mod tests {
     /// a name nobody can guess, and the folder is gone afterwards.
     #[test]
     fn a_thumbnailer_writes_into_a_private_folder_that_is_removed_afterwards() {
+        require_sandbox!();
         let root = tempfile::tempdir().unwrap();
-        let cache = ThumbnailCache::at(root.path().join("thumbnails"));
         let document = root.path().join("doc.pdf");
-        fs::write(&document, b"%PDF").unwrap();
-        let ready = root.path().join("ready.png");
-        picture(&ready, 64, 64);
-        let seen = root.path().join("seen");
-        let spy = script(
-            root.path(),
-            "spy",
-            &format!(
-                "echo \"$1\" > '{seen}'; stat -c %a \"$(dirname \"$1\")\" >> '{seen}'; cp '{ready}' \"$1\"",
-                seen = seen.display(),
-                ready = ready.display()
-            ),
+        let drawn = root.path().join("drawn.png");
+        picture(&drawn, 64, 64);
+        fs::rename(&drawn, &document).unwrap();
+        let (folder, output) = run_thumbnailer(
+            &shell("cp \"$1\" \"$2\"", "application/pdf"),
+            &document,
+            128,
+            std::time::Duration::from_secs(20),
+            None,
+        )
+        .expect("a picture");
+        let kept = folder.path().to_path_buf();
+        assert_eq!(
+            fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o700
         );
-        let thumbnailers = vec![Thumbnailer {
-            try_exec: None,
-            exec: vec![spy.display().to_string(), "%o".into()],
-            mime_types: vec!["application/pdf".into()],
-        }];
-        assert!(
-            cache
-                .make_with(
-                    &document,
-                    "application/pdf",
-                    ThumbSize::Normal,
-                    &thumbnailers
-                )
-                .is_some()
-        );
-        let seen = fs::read_to_string(&seen).unwrap();
-        let mut lines = seen.lines();
-        let output = PathBuf::from(lines.next().unwrap());
-        assert_eq!(lines.next().unwrap(), "700");
+        assert!(output.starts_with(&kept));
+        drop(folder);
         assert!(!output.exists());
-        assert!(!output.parent().unwrap().exists(), "the folder went too");
+        assert!(!kept.exists(), "the folder went too");
+    }
+
+    /// Each field code is replaced once, left to right: a `%s` or `%o` in the
+    /// file's own name is part of the name.
+    #[test]
+    fn field_codes_are_replaced_in_one_pass() {
+        let thumbnailer = shell("x", "a/b");
+        let thumbnailer = Thumbnailer {
+            exec: vec![
+                "t".into(),
+                "-s".into(),
+                "%s".into(),
+                "%i".into(),
+                "%o".into(),
+                "100%%".into(),
+                "%x".into(),
+            ],
+            ..thumbnailer
+        };
+        assert_eq!(
+            thumbnailer.command(Path::new("/d/a%s%o.heic"), Path::new("/t/o.png"), 256),
+            ["t", "-s", "256", "/d/a%s%o.heic", "/t/o.png", "100%", "%x"]
+        );
+    }
+
+    /// Only a thumbnailer file root owns, that nobody else can write, and
+    /// whose `TryExec` and `Exec` programs are found where the sandbox looks,
+    /// is read; the tests trust their own user in root's place.
+    #[test]
+    fn only_trusted_thumbnailers_whose_programs_exist_are_read() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("share");
+        let folder = data.join("thumbnailers");
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        let write = |name: &str, text: &str, mode: u32| {
+            let path = folder.join(name);
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write(
+            "good.thumbnailer",
+            "[Thumbnailer Entry]\nTryExec=sh\nExec=sh -c x %i %o\nMimeType=application/x-one;\n",
+            0o644,
+        );
+        write(
+            "missing.thumbnailer",
+            "[Thumbnailer Entry]\nTryExec=no-such-program-better-os\nExec=sh %i\nMimeType=image/avif;\n",
+            0o644,
+        );
+        write(
+            "elsewhere.thumbnailer",
+            "[Thumbnailer Entry]\nExec=/opt/x/thumb %i %o\nMimeType=image/x-nikon-nef;\n",
+            0o644,
+        );
+        // A program that exists on the host, outside what the sandbox sees:
+        // a link the test makes to `true`, named by its absolute path, in
+        // `Exec` and in `TryExec`.
+        let outside = root.path().join("thumb");
+        std::os::unix::fs::symlink("/bin/true", &outside).unwrap();
+        write(
+            "outside-exec.thumbnailer",
+            &format!(
+                "[Thumbnailer Entry]\nExec={} %i %o\nMimeType=image/x-canon-cr2;\n",
+                outside.display()
+            ),
+            0o644,
+        );
+        write(
+            "outside-tryexec.thumbnailer",
+            &format!(
+                "[Thumbnailer Entry]\nTryExec={}\nExec=sh %i %o\nMimeType=image/x-sony-arw;\n",
+                outside.display()
+            ),
+            0o644,
+        );
+        write(
+            "writable.thumbnailer",
+            "[Thumbnailer Entry]\nExec=sh %i %o\nMimeType=image/tiff;\n",
+            0o664,
+        );
+        let me = fs::metadata(root.path()).unwrap().uid();
+        let found = load_thumbnailers_owned_by(std::slice::from_ref(&data), me);
+        let types: Vec<&str> = found
+            .iter()
+            .flat_map(|thumbnailer| thumbnailer.mime_types.iter().map(String::as_str))
+            .collect();
+        assert_eq!(types, ["application/x-one"]);
+        // The same files are not root's, so the real loader reads none.
+        if me != 0 {
+            assert!(load_thumbnailers(&[data]).is_empty());
+        }
     }
 }
