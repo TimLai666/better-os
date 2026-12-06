@@ -26,3 +26,20 @@ Unfinished work that has no ticket. Delete a section when its work is done, and 
   - After 0.2.17 is installed on the owner's machine, these confirmations are the owner's to give, and each ticket stays open until then: 131 (a hand on the touchpad), 134 (the Default apps page on Zorin), 136 (the keyboard's colour on the real keyboard), 170 (the battery line at the limit), 129 ("Show in folder" opening Better Files), 295 (the tray item on the owner's panel), 101 (the USB-C fault recovered when it next occurs; the ticket's notes name the journal lines).
   - Pull requests 37 (ticket 203) and 39 (ticket 267) were held as drafts until this release; they can merge now, each after a last look at its newest head.
 - **Sources:** tickets 101, 129, 131, 134, 136, 170, 203, 267, 295, 310.
+
+## Open work on 2026-12-06 (stopped at the usage limit)
+
+- PR 48 (`better-boot-splash`, ticket 325, ADR 0048, owner chose the Steps
+  design): review fixes pushed; must merge main again (PR 46 landed) and pass
+  CI; it depends on PR 49 for the initramfs-in-the-daemon-sandbox risk. ADR
+  0048 still awaits the owner's acceptance.
+- PR 49 (`daemon-sees-kernel-modules`, ADR 0050, owner: 「好，讓它看得到」):
+  modules dir now visible and read-only; open question for the owner: the
+  cryptroot initramfs hook may need `DeviceAllow=` for `/dev/mapper/control`
+  and block devices under `DevicePolicy=closed` (worker was investigating).
+- Branch `remote-tests-not-timing` (worker just started): ticket 310's
+  remote_tests race wall time under load; make them use a test clock or wait
+  on events.
+- Ticket 139: owner will install the Better OS splash instead of the manual
+  zorin-logo-noend switch; update the ticket's closing condition when PR 48
+  merges.
