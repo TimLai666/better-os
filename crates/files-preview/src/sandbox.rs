@@ -71,8 +71,21 @@ pub enum RunError {
     Cancelled,
 }
 
-/// Whether bubblewrap at `bwrap` can make a sandbox on this machine: tried
-/// once per path for the life of the process.
+/// How long the probe below may take before bubblewrap is taken not to work.
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Whether bubblewrap at `bwrap` can make the sandbox on this machine: it is
+/// asked to make one and run `/usr/bin/true` in it, within
+/// [`PROBE_DEADLINE`]. Tried once per process for the system's bubblewrap.
+///
+/// On a stock Ubuntu 24.04 it cannot, for a program with no AppArmor profile
+/// of its own: `kernel.apparmor_restrict_unprivileged_userns` is 1
+/// (`/usr/lib/sysctl.d/10-apparmor.conf`), Ubuntu ships no profile for
+/// `/usr/bin/bwrap`, so the user namespace bubblewrap makes is confined by
+/// `unprivileged_userns`, which denies every capability, and bubblewrap's
+/// first privileged step inside it fails (setting up the loopback, then
+/// mounting). The caller then says the sandbox cannot start, and runs
+/// nothing.
 pub fn usable(bwrap: &Path) -> Result<(), String> {
     static SYSTEM: OnceLock<Result<(), String>> = OnceLock::new();
     let probe = || {
@@ -83,26 +96,55 @@ pub fn usable(bwrap: &Path) -> Result<(), String> {
         words.extend(
             ["--unshare-all", "--die-with-parent", "--", "/usr/bin/true"].map(String::from),
         );
-        match Command::new(bwrap)
-            .args(&words)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-        {
-            Ok(output) if output.status.success() => Ok(()),
-            Ok(output) => Err(format!(
-                "{} cannot make a sandbox here: {}",
-                bwrap.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Err(error) => Err(format!("{} cannot be started: {error}", bwrap.display())),
-        }
+        probe(bwrap, &words, PROBE_DEADLINE)
     };
     if bwrap == Path::new(BWRAP) {
         SYSTEM.get_or_init(probe).clone()
     } else {
         probe()
+    }
+}
+
+/// Runs `bwrap` with `words` and waits at most `deadline` for it to succeed:
+/// the probe [`usable`] makes, apart for tests.
+pub fn probe(bwrap: &Path, words: &[String], deadline: Duration) -> Result<(), String> {
+    {
+        let mut child = Command::new(bwrap)
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| format!("{} cannot be started: {error}", bwrap.display()))?;
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() > deadline => {
+                    crate::viewer::end_group(&mut child);
+                    return Err(format!(
+                        "{} did not make a sandbox within {} seconds",
+                        bwrap.display(),
+                        deadline.as_secs()
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(error) => return Err(format!("{}: {error}", bwrap.display())),
+            }
+        };
+        if status.success() {
+            return Ok(());
+        }
+        let mut said = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+        }
+        Err(format!(
+            "{} cannot make a sandbox here: {}",
+            bwrap.display(),
+            said.trim()
+        ))
     }
 }
 

@@ -91,11 +91,30 @@ jobs:
       # from the log rather than guessed.
       - name: Show the memory lock limit
         run: ulimit -l
-      # The thumbnailer tests need bubblewrap to make a sandbox; the line says
-      # whether it can on this runner, so a failure there is read from the
-      # log rather than guessed.
-      - name: Show whether bubblewrap can make a sandbox
-        run: bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true && echo "bubblewrap works"
+      # The thumbnailer tests need bubblewrap to make a sandbox. A stock
+      # Ubuntu 24.04 (this runner) sets kernel.apparmor_restrict_unprivileged_userns
+      # to 1 (/usr/lib/sysctl.d/10-apparmor.conf) and ships no AppArmor profile
+      # for /usr/bin/bwrap, so the user namespace bubblewrap makes is confined
+      # by `unprivileged_userns`, which denies every capability, and bubblewrap
+      # fails at its first privileged step (the loopback: "Failed
+      # RTM_NEWADDR: Operation not permitted"; mounting would fail next). The
+      # first line shows that, and must fail: Better Files then runs no
+      # thumbnailer and says the sandbox cannot start, which
+      # `a_bubblewrap_that_cannot_make_the_sandbox_runs_nothing` checks with
+      # stand-ins. The restriction is then lifted on this throwaway runner, as
+      # Zorin OS 18 ships it (/etc/sysctl.d/20-apparmor-zorin.conf), so the
+      # tests that need a working sandbox run it for real. That proves the
+      # sandbox works where user namespaces are allowed; it does not prove it
+      # works on a stock Ubuntu 24.04 desktop, where it does not (ticket 331).
+      - name: Show that stock Ubuntu's policy stops bubblewrap, then lift it
+        run: |
+          if bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true; then
+            echo "bubblewrap made a sandbox under the stock policy"
+          else
+            echo "bubblewrap cannot make a sandbox under the stock policy, as expected"
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true && echo "bubblewrap works"
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace
       - run: cargo build --workspace

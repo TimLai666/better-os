@@ -1064,3 +1064,53 @@ fn the_system_heif_thumbnailer_works_in_the_sandbox() {
     .unwrap();
     println!("{} → {:?}", path.display(), decoded.image.dimensions());
 }
+
+/// Where bubblewrap cannot make the sandbox (stock Ubuntu 24.04 for a
+/// program with no AppArmor profile of its own), or hangs, nothing is run,
+/// the caller is told in words, and the probe gives up within its deadline.
+#[test]
+fn a_bubblewrap_that_cannot_make_the_sandbox_runs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("a.heic");
+    let ran = dir.path().join("ran");
+    fs::write(&input, b"x").unwrap();
+    let program = Thumbnailer {
+        try_exec: None,
+        exec: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("touch '{}'", ran.display()),
+        ],
+        mime_types: vec!["image/heic".into()],
+    };
+    // A stand-in reached through a link the test makes, never a file it
+    // wrote, that fails as bubblewrap does there.
+    let failing = dir.path().join("bwrap-fails");
+    std::os::unix::fs::symlink("/bin/false", &failing).unwrap();
+    let result = files_preview::thumbnails::run_thumbnailer_with(
+        &failing,
+        &program,
+        &input,
+        128,
+        Duration::from_secs(30),
+        None,
+    );
+    assert!(
+        matches!(result, Err(files_preview::sandbox::RunError::NoSandbox(ref why)) if why.contains("cannot make a sandbox")),
+        "{result:?}"
+    );
+    // One that never answers is given up on at the deadline.
+    let started = Instant::now();
+    let hung = files_preview::sandbox::probe(
+        Path::new("/bin/sleep"),
+        &["30".to_string()],
+        Duration::from_millis(300),
+    );
+    assert!(
+        hung.as_ref()
+            .is_err_and(|why| why.contains("did not make a sandbox")),
+        "{hung:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!ran.exists(), "the program never ran outside a sandbox");
+}

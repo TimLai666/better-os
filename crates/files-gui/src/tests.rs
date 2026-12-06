@@ -4085,3 +4085,18 @@ fn a_picture_is_handed_to_the_window_as_bgra() {
         [3, 2, 1, 4, 30, 20, 10, 40]
     );
 }
+
+/// Where the thumbnailer sandbox cannot start (stock Ubuntu 24.04), a HEIC
+/// says so in its place, in both languages, rather than nothing.
+#[test]
+fn a_picture_whose_sandbox_cannot_start_says_so_in_words() {
+    let reason = files_preview::DegradeReason::NoSandbox("bwrap cannot make a sandbox here".into());
+    assert_eq!(
+        crate::preview::degrade_message(&reason, &EN_US),
+        EN_US.preview_no_sandbox
+    );
+    assert_eq!(
+        crate::preview::degrade_message(&reason, &ZH_TW),
+        ZH_TW.preview_no_sandbox
+    );
+}
