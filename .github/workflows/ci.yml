@@ -109,10 +109,10 @@ jobs:
       - name: Show that stock Ubuntu's policy stops bubblewrap, then lift it
         run: |
           if bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true; then
-            echo "bubblewrap made a sandbox under the stock policy"
-          else
-            echo "bubblewrap cannot make a sandbox under the stock policy, as expected"
+            echo "bubblewrap made a sandbox under the stock policy: the runner is not what this step describes" >&2
+            exit 1
           fi
+          echo "bubblewrap cannot make a sandbox under the stock policy, as expected"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --unshare-all --die-with-parent -- /usr/bin/true && echo "bubblewrap works"
       - run: cargo fmt --all -- --check

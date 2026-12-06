@@ -95,11 +95,28 @@ pub fn usable(bwrap: &Path) -> Result<(), String> {
         if !bwrap.is_file() {
             return Err(format!("{} is not installed", bwrap.display()));
         }
-        let mut words = host_binds();
-        words.extend(
-            ["--unshare-all", "--die-with-parent", "--", "/usr/bin/true"].map(String::from),
-        );
-        probe(bwrap, &words, PROBE_DEADLINE)
+        // The same sandbox a real run makes (its own /proc and /dev, a new
+        // session, the seccomp filter), around `true`.
+        let mut started = start(
+            Confinement::Bubblewrap,
+            Limits {
+                wall: PROBE_DEADLINE,
+                ..THUMBNAILER_LIMITS
+            },
+            |_folder, fd| {
+                let mut words = base_arguments(fd);
+                words.extend(["--", "/usr/bin/true"].map(OsString::from));
+                let mut command = Command::new(bwrap);
+                command
+                    .args(words)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                command
+            },
+        )
+        .map_err(|_| format!("{} cannot be started", bwrap.display()))?;
+        settle(bwrap, &mut started.child, PROBE_DEADLINE)
     };
     if bwrap == Path::new(BWRAP) {
         SYSTEM.get_or_init(probe).clone()
@@ -108,47 +125,45 @@ pub fn usable(bwrap: &Path) -> Result<(), String> {
     }
 }
 
-/// Runs `bwrap` with `words` and waits at most `deadline` for it to succeed:
-/// the probe [`usable`] makes, apart for tests.
-pub fn probe(bwrap: &Path, words: &[String], deadline: Duration) -> Result<(), String> {
-    {
-        let mut child = Command::new(bwrap)
-            .args(words)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|error| format!("{} cannot be started: {error}", bwrap.display()))?;
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() > deadline => {
-                    crate::viewer::end_group(&mut child);
-                    return Err(format!(
-                        "{} did not make a sandbox within {} seconds",
-                        bwrap.display(),
-                        deadline.as_secs()
-                    ));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Err(error) => return Err(format!("{}: {error}", bwrap.display())),
-            }
-        };
-        if status.success() {
-            return Ok(());
+/// Runs `command` and waits at most `deadline` for it to succeed: the
+/// probe [`usable`] makes, apart for tests.
+pub fn probe_with(mut command: Command, deadline: Duration) -> Result<(), String> {
+    let name = PathBuf::from(command.get_program());
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("{} cannot be started: {error}", name.display()))?;
+    settle(&name, &mut child, deadline)
+}
+
+/// Waits for the probe's `child`, in words.
+fn settle(name: &Path, child: &mut std::process::Child, deadline: Duration) -> Result<(), String> {
+    let status = match wait(child, deadline, None) {
+        Ok(status) => status,
+        Err(RunError::TimedOut) => {
+            return Err(format!(
+                "{} did not make a sandbox within {} seconds",
+                name.display(),
+                deadline.as_secs()
+            ));
         }
-        let mut said = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
-        }
-        Err(format!(
-            "{} cannot make a sandbox here: {}",
-            bwrap.display(),
-            said.trim()
-        ))
+        Err(_) => return Err(format!("{} could not be waited for", name.display())),
+    };
+    if status.success() {
+        return Ok(());
     }
+    let mut said = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(stderr, 2048), &mut said);
+    }
+    Err(format!(
+        "{} cannot make a sandbox here: {}",
+        name.display(),
+        said.trim()
+    ))
 }
 
 /// The host's system folders, read-only, as gnome-desktop binds them.
@@ -363,6 +378,30 @@ pub fn start(
                 }
                 Ok(())
             };
+            // Nothing this process holds open reaches the program: every
+            // descriptor above the standard three is marked close-on-exec
+            // (an inherited lock, another window's pipe), all at once where
+            // the kernel can, one by one where it cannot.
+            if libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) != 0
+            {
+                let mut highest = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                let top = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut highest) == 0 {
+                    (highest.rlim_cur as i64).clamp(3, 65_536) as i32
+                } else {
+                    1024
+                };
+                for descriptor in 3..top {
+                    libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+            }
             set(libc::RLIMIT_AS, limits.address_space)?;
             set(libc::RLIMIT_FSIZE, limits.file_size)?;
             set(libc::RLIMIT_CORE, 0)?;
@@ -378,6 +417,10 @@ pub fn start(
                     }
                 }
                 Confinement::LimitsOnly => {
+                    // It ends when the thread that started it does.
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                     if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
@@ -411,6 +454,9 @@ pub fn wait(
     cancel: Option<&CancelToken>,
 ) -> Result<std::process::ExitStatus, RunError> {
     let started = Instant::now();
+    // A short program answers within a millisecond or two: look often at
+    // first, then every ten milliseconds.
+    let mut pause = Duration::from_micros(250);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -424,7 +470,8 @@ pub fn wait(
                     crate::viewer::end_group(child);
                     return Err(RunError::TimedOut);
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(10));
             }
         }
     }
@@ -479,9 +526,9 @@ const BPF_JEQ_K: u16 = 0x15;
 const BPF_JGE_K: u16 = 0x35;
 const BPF_JSET_K: u16 = 0x45;
 const BPF_RET_K: u16 = 0x06;
-const RET_ALLOW: u32 = 0x7fff_0000;
-const RET_KILL_PROCESS: u32 = 0x8000_0000;
-const RET_ERRNO: u32 = 0x0005_0000;
+pub(crate) const RET_ALLOW: u32 = 0x7fff_0000;
+pub(crate) const RET_KILL_PROCESS: u32 = 0x8000_0000;
+pub(crate) const RET_ERRNO: u32 = 0x0005_0000;
 
 #[cfg(target_arch = "x86_64")]
 const AUDIT_ARCH: u32 = 0xC000_003E;
@@ -548,13 +595,20 @@ const SOCKET_FAMILIES: [u32; 5] = [
     libc::AF_NETLINK as u32,
 ];
 
-struct Filter(Vec<(u16, u8, u8, u32)>);
+/// A classic BPF program for seccomp, built one comparison at a time.
+pub(crate) struct BpfFilter(Vec<(u16, u8, u8, u32)>);
 
-impl Filter {
+/// The private name the filters below use.
+type Filter = BpfFilter;
+
+impl BpfFilter {
+    pub(crate) fn new() -> Self {
+        Self(Vec::new())
+    }
     fn load(&mut self, offset: u32) {
         self.0.push((BPF_LD_W_ABS, 0, 0, offset));
     }
-    fn ret(&mut self, value: u32) {
+    pub(crate) fn ret(&mut self, value: u32) {
         self.0.push((BPF_RET_K, 0, 0, value));
     }
     /// If the accumulator is `k`, return `value`; else go on.
@@ -562,23 +616,46 @@ impl Filter {
         self.0.push((BPF_JEQ_K, 0, 1, k));
         self.ret(value);
     }
+    /// Ends the process on another architecture's call table (and, on
+    /// x86-64, refuses the x32 table), then loads the call number.
+    pub(crate) fn require_native_architecture(&mut self) {
+        self.load(ARCH);
+        self.0.push((BPF_JEQ_K, 1, 0, AUDIT_ARCH));
+        self.ret(RET_KILL_PROCESS);
+        self.load(NR);
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.0.push((BPF_JGE_K, 0, 1, 0x4000_0000));
+            self.ret(RET_ERRNO | libc::ENOSYS as u32);
+        }
+    }
+    /// With the call number loaded: if it is `call`, return `value`.
+    pub(crate) fn when_call_return(&mut self, call: i64, value: u32) {
+        self.when_equal_return(call as u32, value);
+    }
+    /// The program as the bytes of a `struct sock_filter` array.
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        self.0
+            .iter()
+            .flat_map(|(code, jt, jf, k)| {
+                let mut bytes = Vec::with_capacity(8);
+                bytes.extend_from_slice(&code.to_ne_bytes());
+                bytes.push(*jt);
+                bytes.push(*jf);
+                bytes.extend_from_slice(&k.to_ne_bytes());
+                bytes
+            })
+            .collect()
+    }
 }
 
 /// The filter as the bytes of a `struct sock_filter` array, which bubblewrap
 /// reads from `--seccomp FD`.
 pub fn seccomp_program() -> Vec<u8> {
-    let mut filter = Filter(Vec::new());
+    let mut filter = Filter::new();
     // Another architecture's call table is not this one: end the process.
-    filter.load(ARCH);
-    filter.0.push((BPF_JEQ_K, 1, 0, AUDIT_ARCH));
-    filter.ret(RET_KILL_PROCESS);
-    filter.load(NR);
-    #[cfg(target_arch = "x86_64")]
-    {
-        // The x32 table shares the architecture and sets bit 30.
-        filter.0.push((BPF_JGE_K, 0, 1, 0x4000_0000));
-        filter.ret(RET_ERRNO | libc::ENOSYS as u32);
-    }
+    // The x32 table shares the architecture and sets bit 30.
+    filter.require_native_architecture();
     for call in denied() {
         filter.when_equal_return(call as u32, RET_ERRNO | libc::EPERM as u32);
     }
@@ -622,16 +699,5 @@ pub fn seccomp_program() -> Vec<u8> {
     }
     filter.ret(RET_ERRNO | libc::EAFNOSUPPORT as u32);
     filter.ret(RET_ALLOW);
-    filter
-        .0
-        .iter()
-        .flat_map(|(code, jt, jf, k)| {
-            let mut bytes = Vec::with_capacity(8);
-            bytes.extend_from_slice(&code.to_ne_bytes());
-            bytes.push(*jt);
-            bytes.push(*jf);
-            bytes.extend_from_slice(&k.to_ne_bytes());
-            bytes
-        })
-        .collect()
+    filter.bytes()
 }

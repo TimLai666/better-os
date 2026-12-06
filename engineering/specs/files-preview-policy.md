@@ -83,6 +83,49 @@ child runs:
 - with a 1 GiB address space, 5 seconds of CPU time, no file it may write
   (`RLIMIT_FSIZE` 0; the answer goes through a pipe), no core dump, and 8
   seconds of wall clock, after which its process group is killed.
+- with only its standard input, output and error: every other descriptor
+  Better Files holds (a lock, another window's pipe) is closed at its exec
+  (`close_range` with close-on-exec, one by one on an older kernel), and in
+  the sandbox only the seccomp filter's descriptor reaches bubblewrap;
+- and, whichever of the two, confined by itself before it reads a byte of
+  the drawing (`files_preview::confine`): `no_new_privs`; Landlock with every
+  filesystem right handled and no rule, so it can open no file at all, not
+  even `/proc/self` (with Landlock ABI 4 or later no TCP bind or connect,
+  with ABI 6 or later no abstract socket or signal outside it); and a seccomp
+  allow-list of `read`, `write`, `writev`, `close`, `mmap`, `munmap`,
+  `mremap`, `mprotect`, `brk`, `madvise`, `futex`, `getrandom`,
+  `clock_gettime`, `sched_yield`, the signal-return and signal-mask calls,
+  `sigaltstack`, `gettid`, `getpid`, `exit` and `exit_group`, every other
+  call answering `EPERM` (drawing a file with gradients, filters, a mask, a
+  clip, a pattern, markers, text and an embedded image used `brk`, `mmap`,
+  `munmap`, `read`, `write`, `getrandom` and `exit_group`, measured with
+  `strace` on 2026-12-06; the rest is the allocator's and a panic's). It
+  cannot open a file, make a socket, run a program, start a process or
+  thread, or signal anyone. Where it cannot install the allow-list it draws
+  nothing. Where the kernel has no Landlock, the allow-list (no `open` in it)
+  still keeps it from every file; the report it makes says Landlock is
+  missing. Without bubblewrap it also dies with the thread that started it
+  (`PR_SET_PDEATHSIG`).
+
+What each way of running buys. In the sandbox the helper starts with no
+view of the person's files, no network but its own loopback, and the
+thumbnailer filter, before its own confinement is even applied. As a plain
+child (every stock Ubuntu 24.04 desktop, see below) it starts as the person,
+able to read what they can, until its first instructions confine it: what
+runs before then is Rust's start-up and the argument check, which read
+nothing of the drawing. The drawing itself is parsed and drawn only after
+the allow-list and Landlock are in place in both ways. What remains: a bug
+in the kernel reachable through the allowed calls, and, as a plain child,
+memory it shares with no one but may use up to its 1 GiB.
+
+Each drawing starts the helper once. Over a folder of 1,000 small icons that
+cost 5.3 ms each as a plain child and 11.8 ms each in the sandbox (the
+files-preview test helper in a release build, 2026-12-06,
+`measure_thousand_icons`; Better Files' own program also loads its larger
+set of libraries, not measured), so a first visit to such a folder fills its
+thumbnails in 5 to 12 seconds on the thumbnail worker, never on the window's
+thread, and they come from the cache after that. A helper kept for a batch
+would save most of it; it is not built.
 
 A crash, a limit or a time-out there costs that one preview, which says
 "Opening this picture took too long or was stopped" and is tried again
@@ -94,9 +137,11 @@ same for a plain SVG), refused past it ("Too large to preview once
 unpacked"); and the element nesting, counted from the characters without
 parsing (comments, CDATA, declarations and quoted `>` skipped), may be at
 most 256 levels (usvg refuses about 3,000; real drawings stay under a
-hundred). In the child, before usvg builds anything, the elements the
-drawing stands for with every `<use>` replaced by what it names are
-counted by a walk that remembers each element's count, in either order of
+hundred). In the child, before usvg builds anything, the nesting the parser
+actually built (entities expanded: an internal entity can hold nesting the
+raw text does not show) may be at most the same 256 levels, and the
+elements the drawing stands for with every `<use>` replaced by what it
+names are counted by a walk that remembers each element's count, in either order of
 definition and use, refusing a `<use>` that leads back to itself and
 anything past 100,000 elements. There is no estimate of drawing work: the
 CPU limit and the wall clock are the bound. The drawing's text is not

@@ -64,6 +64,10 @@ pub const HELPER_LIMITS: Limits = Limits {
 const EXIT_TOO_COMPLEX: i32 = 10;
 const EXIT_FAILED: i32 = 11;
 const EXIT_USAGE: i32 = 12;
+/// Its standard input or output failed: not the drawing's fault.
+const EXIT_IO: i32 = 13;
+/// It could not confine itself, so it drew nothing.
+const EXIT_CONFINE: i32 = 14;
 
 /// The program run in helper mode: set by a program that is not Better
 /// Files' own (a test's stand-in), otherwise the running program.
@@ -223,21 +227,116 @@ pub fn draw_with(
 ) -> Result<Decoded, PictureError> {
     let edge = edge.clamp(1, 8192);
     let arguments = vec![HELPER_FLAG.to_string(), edge.to_string()];
-    let confinement = if sandbox::usable(bwrap).is_ok() {
-        Confinement::Bubblewrap
-    } else {
-        Confinement::LimitsOnly
-    };
+    let answer = run_helper(
+        bwrap,
+        helper,
+        &arguments,
+        text,
+        frame_capacity(edge),
+        cancel,
+        limits,
+    )?;
+    match answer.status.code() {
+        // A frame that is not exactly one is the helper's failure, not the
+        // drawing's: tried again next time.
+        Some(0) => decode_frame(&answer.output, edge).ok_or_else(|| {
+            PictureError::Stopped("the drawing helper's answer was malformed".into())
+        }),
+        Some(EXIT_TOO_COMPLEX) => Err(PictureError::TooComplex),
+        // usvg's own refusal of the drawing: the file's fault.
+        Some(EXIT_FAILED) => Err(PictureError::Failed(answer.said.trim().to_string())),
+        Some(code) => Err(PictureError::Stopped(format!(
+            "the drawing helper stopped with code {code}: {}",
+            answer.said.trim()
+        ))),
+        None => {
+            use std::os::unix::process::ExitStatusExt;
+            Err(PictureError::Stopped(format!(
+                "the drawing helper was ended by signal {} (a limit, or a fault)",
+                answer.status.signal().unwrap_or(0)
+            )))
+        }
+    }
+}
+
+/// What a helper run left.
+#[derive(Debug)]
+pub struct Answer {
+    pub status: std::process::ExitStatus,
+    /// Its standard output, at most the capacity asked for plus one byte.
+    pub output: Vec<u8>,
+    /// The start of its standard error.
+    pub said: String,
+    /// How it was confined.
+    pub confinement: Confinement,
+}
+
+/// Runs `helper` with `arguments` under `limits`: in the sandbox where
+/// bubblewrap at `bwrap` can make one (and, should bubblewrap itself fail to
+/// set it up this time, again without it), and otherwise as a limited child
+/// with the seccomp filter. `input` goes to its standard input; at most
+/// `capacity` bytes of its output are kept.
+pub fn run_helper(
+    bwrap: &Path,
+    helper: &Path,
+    arguments: &[String],
+    input: Vec<u8>,
+    capacity: usize,
+    cancel: &CancelToken,
+    limits: Limits,
+) -> Result<Answer, PictureError> {
+    if sandbox::usable(bwrap).is_ok() {
+        let answer = run_once(
+            Confinement::Bubblewrap,
+            bwrap,
+            helper,
+            arguments,
+            input.clone(),
+            capacity,
+            cancel,
+            limits,
+        )?;
+        // bubblewrap's own failure to set the sandbox up, before the helper
+        // ran: its exit code 1 and its own words.
+        let setup_failed =
+            answer.status.code() == Some(1) && answer.said.trim_start().starts_with("bwrap:");
+        if !setup_failed {
+            return Ok(answer);
+        }
+    }
+    run_once(
+        Confinement::LimitsOnly,
+        bwrap,
+        helper,
+        arguments,
+        input,
+        capacity,
+        cancel,
+        limits,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_once(
+    confinement: Confinement,
+    bwrap: &Path,
+    helper: &Path,
+    arguments: &[String],
+    input: Vec<u8>,
+    capacity: usize,
+    cancel: &CancelToken,
+    limits: Limits,
+) -> Result<Answer, PictureError> {
     let mut started = sandbox::start(confinement, limits, |_folder, fd| {
         let mut command = match confinement {
             Confinement::Bubblewrap => {
                 let mut command = Command::new(bwrap);
-                command.args(sandbox::helper_arguments(helper, &arguments, fd));
+                command.args(sandbox::helper_arguments(helper, arguments, fd));
                 command
             }
             Confinement::LimitsOnly => {
                 let mut command = Command::new(helper);
-                command.args(&arguments).env_clear().current_dir("/");
+                command.args(arguments).env_clear().current_dir("/");
                 command
             }
         };
@@ -249,17 +348,16 @@ pub fn draw_with(
     })
     .map_err(|_| PictureError::Stopped("the drawing helper could not be started".into()))?;
     let stopped = |why: &str| PictureError::Stopped(why.to_string());
-    // The text goes in, the frame and at most a line of words come out, each
-    // on a thread of its own so a full pipe never holds the other.
+    // The input goes in, the answer and at most a few lines of words come
+    // out, each on a thread of its own so a full pipe never holds another.
     let mut stdin = started
         .child
         .stdin
         .take()
         .ok_or_else(|| stopped("no input"))?;
     let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&text);
+        let _ = stdin.write_all(&input);
     });
-    let capacity = frame_capacity(edge) as u64 + 1;
     let stdout = started
         .child
         .stdout
@@ -267,7 +365,7 @@ pub fn draw_with(
         .ok_or_else(|| stopped("no output"))?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = stdout.take(capacity).read_to_end(&mut bytes);
+        let _ = stdout.take(capacity as u64 + 1).read_to_end(&mut bytes);
         bytes
     });
     let stderr = started
@@ -277,40 +375,26 @@ pub fn draw_with(
         .ok_or_else(|| stopped("no output"))?;
     let complaint = std::thread::spawn(move || {
         let mut said = String::new();
-        let _ = stderr.take(512).read_to_string(&mut said);
+        let _ = stderr.take(2048).read_to_string(&mut said);
         said
     });
     let status = sandbox::wait(&mut started.child, limits.wall, Some(cancel));
     let _ = writer.join();
-    let bytes = reader.join().unwrap_or_default();
+    let output = reader.join().unwrap_or_default();
     let said = complaint.join().unwrap_or_default();
-    let status = match status {
-        Ok(status) => status,
-        Err(RunError::Cancelled) => return Err(PictureError::Cancelled),
-        Err(RunError::TimedOut) => {
-            return Err(stopped(&format!(
-                "drawing took longer than {} seconds",
-                limits.wall.as_secs()
-            )));
-        }
-        Err(_) => return Err(stopped("the drawing helper failed")),
-    };
-    match status.code() {
-        Some(0) => decode_frame(&bytes, edge).ok_or_else(|| {
-            PictureError::Failed("the drawing helper's answer was malformed".into())
+    match status {
+        Ok(status) => Ok(Answer {
+            status,
+            output,
+            said,
+            confinement,
         }),
-        Some(EXIT_TOO_COMPLEX) => Err(PictureError::TooComplex),
-        Some(EXIT_FAILED) => Err(PictureError::Failed(said.trim().to_string())),
-        Some(code) => Err(stopped(&format!(
-            "the drawing helper stopped with code {code}"
+        Err(RunError::Cancelled) => Err(PictureError::Cancelled),
+        Err(RunError::TimedOut) => Err(stopped(&format!(
+            "drawing took longer than {} seconds",
+            limits.wall.as_secs()
         ))),
-        None => {
-            use std::os::unix::process::ExitStatusExt;
-            Err(stopped(&format!(
-                "the drawing helper was ended by signal {} (a limit, or a fault)",
-                status.signal().unwrap_or(0)
-            )))
-        }
+        Err(_) => Err(stopped("the drawing helper failed")),
     }
 }
 
@@ -393,6 +477,13 @@ pub fn helper_main(arguments: &[OsString]) -> Option<i32> {
     else {
         return Some(EXIT_USAGE);
     };
+    // Before a byte of the drawing is read: no file, no network, no new
+    // program, no process (`crate::confine`). Without the allow-list it does
+    // not draw at all.
+    if let Err(why) = crate::confine::drawing_process() {
+        eprintln!("{why}");
+        return Some(EXIT_CONFINE);
+    }
     let mut text = Vec::new();
     if std::io::stdin()
         .take(MAX_SVG_TEXT + 1)
@@ -400,7 +491,7 @@ pub fn helper_main(arguments: &[OsString]) -> Option<i32> {
         .is_err()
         || text.len() as u64 > MAX_SVG_TEXT
     {
-        return Some(EXIT_FAILED);
+        return Some(EXIT_IO);
     }
     let Ok(text) = String::from_utf8(text) else {
         eprintln!("the drawing is not UTF-8 text");
@@ -410,7 +501,7 @@ pub fn helper_main(arguments: &[OsString]) -> Option<i32> {
         Ok(frame) => {
             let mut out = std::io::stdout().lock();
             if out.write_all(&frame).and_then(|()| out.flush()).is_err() {
-                return Some(EXIT_FAILED);
+                return Some(EXIT_IO);
             }
             Some(0)
         }
@@ -497,6 +588,21 @@ pub fn expanded_elements(text: &str) -> Result<u64, PictureError> {
             roxmltree::Error::NodesLimitReached => PictureError::TooComplex,
             other => PictureError::Failed(other.to_string()),
         })?;
+    // The nesting the parser built, entities expanded: an internal entity
+    // can hold nesting the raw text does not show.
+    let mut depths: HashMap<roxmltree::NodeId, usize> = HashMap::new();
+    for node in document.descendants().filter(roxmltree::Node::is_element) {
+        let depth = node
+            .parent()
+            .and_then(|parent| depths.get(&parent.id()))
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        if depth > MAX_SVG_DEPTH {
+            return Err(PictureError::TooComplex);
+        }
+        depths.insert(node.id(), depth);
+    }
     let by_id: HashMap<&str, roxmltree::NodeId> = document
         .descendants()
         .filter_map(|node| node.attribute("id").map(|id| (id, node.id())))

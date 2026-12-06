@@ -1115,7 +1115,16 @@ fn main() {
     if let Some(code) = files_preview::svg::helper_main(&std::env::args_os().collect::<Vec<_>>()) {
         std::process::exit(code);
     }
-    let Some(file) = std::env::args_os().nth(1).map(PathBuf::from) else {
+    // A path that is not UTF-8 arrives as its `file://` URI
+    // (`session::preview_argument`).
+    let Some(file) = std::env::args_os().nth(1).map(|argument| {
+        use std::os::unix::ffi::OsStrExt;
+        match argument.as_bytes().starts_with(b"file:") {
+            true => files_gui::launch::decode_file_uri(argument.as_bytes())
+                .unwrap_or_else(|_| PathBuf::from(&argument)),
+            false => PathBuf::from(argument),
+        }
+    }) else {
         eprintln!("usage: better-files-preview <file>");
         std::process::exit(2);
     };

@@ -4100,3 +4100,21 @@ fn a_picture_whose_sandbox_cannot_start_says_so_in_words() {
         ZH_TW.preview_no_sandbox
     );
 }
+
+/// Space on a file whose name is not UTF-8 opens that file in the large
+/// preview, not a look-alike with replacement characters.
+#[test]
+fn a_name_that_is_not_utf8_reaches_the_preview_window_as_itself() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9 #1.svg"));
+    let argument = crate::session::preview_argument(path);
+    assert!(argument.starts_with("file:///"), "{argument}");
+    assert_eq!(
+        crate::launch::decode_file_uri(argument.as_bytes()).unwrap(),
+        path
+    );
+    assert_eq!(
+        crate::session::preview_argument(std::path::Path::new("/tmp/café.svg")),
+        "/tmp/café.svg"
+    );
+}

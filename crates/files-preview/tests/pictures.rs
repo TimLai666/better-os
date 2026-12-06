@@ -948,8 +948,10 @@ fn a_helper_that_fails_or_lies_costs_only_the_preview() {
             &CancelToken::new(),
             files_preview::svg::HELPER_LIMITS,
         );
+        // A malformed answer is the helper's failure, not the drawing's:
+        // stopped, tried again, no fail marker (third review).
         assert!(
-            matches!(lied, Err(picture::PictureError::Failed(_))),
+            matches!(lied, Err(picture::PictureError::Stopped(ref why)) if why.contains("malformed")),
             "{lied:?}"
         );
     }
@@ -1344,11 +1346,9 @@ fn a_bubblewrap_that_cannot_make_the_sandbox_runs_nothing() {
     );
     // One that never answers is given up on at the deadline.
     let started = Instant::now();
-    let hung = files_preview::sandbox::probe(
-        Path::new("/bin/sleep"),
-        &["30".to_string()],
-        Duration::from_millis(300),
-    );
+    let mut sleeper = std::process::Command::new("/bin/sleep");
+    sleeper.arg("30");
+    let hung = files_preview::sandbox::probe_with(sleeper, Duration::from_millis(300));
     assert!(
         hung.as_ref()
             .is_err_and(|why| why.contains("did not make a sandbox")),
@@ -1356,4 +1356,141 @@ fn a_bubblewrap_that_cannot_make_the_sandbox_runs_nothing() {
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!ran.exists(), "the program never ran outside a sandbox");
+}
+
+/// From inside the drawing helper, in both modes: it was handed only the
+/// standard three descriptors (not a lock or a pipe this process holds), and
+/// once it has confined itself it has seccomp and `no_new_privs`, cannot read
+/// the person's file or `/proc`, make an internet socket, start a process or
+/// run a program.
+#[test]
+fn the_drawing_helper_reaches_nothing_from_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let personal = dir.path().join("diary.txt");
+    fs::write(&personal, b"private").unwrap();
+    // A descriptor this process holds open without close-on-exec, as an
+    // inherited lock would be.
+    let held = fs::File::open(&personal).unwrap();
+    use std::os::fd::AsRawFd;
+    // SAFETY: clears close-on-exec on a descriptor this test owns.
+    unsafe {
+        libc_fcntl_clear_cloexec(held.as_raw_fd());
+    }
+    let helper = Path::new(env!("CARGO_BIN_EXE_files-preview-svg-helper"));
+    let missing_bwrap = dir.path().join("no-bwrap");
+    let mut modes = vec![(
+        missing_bwrap.clone(),
+        files_preview::sandbox::Confinement::LimitsOnly,
+    )];
+    if files_preview::sandbox::usable(Path::new(files_preview::sandbox::BWRAP)).is_ok() {
+        modes.push((
+            PathBuf::from(files_preview::sandbox::BWRAP),
+            files_preview::sandbox::Confinement::Bubblewrap,
+        ));
+    }
+    for (bwrap, expected) in modes {
+        let answer = files_preview::svg::run_helper(
+            &bwrap,
+            helper,
+            &["--probe".to_string(), personal.display().to_string()],
+            Vec::new(),
+            4096,
+            &CancelToken::new(),
+            files_preview::svg::HELPER_LIMITS,
+        )
+        .unwrap();
+        assert_eq!(answer.confinement, expected);
+        let report = String::from_utf8_lossy(&answer.output).to_string();
+        let line = |key: &str| {
+            report
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{key} ")))
+                .unwrap_or_else(|| panic!("{expected:?}: no {key} in {report:?} ({})", answer.said))
+                .to_string()
+        };
+        assert_eq!(
+            line("fds"),
+            "0 1 2",
+            "{expected:?}: only the standard three"
+        );
+        assert_eq!(line("confined"), "true", "{expected:?}");
+        assert_eq!(line("Seccomp"), "2", "{expected:?}");
+        assert_eq!(line("NoNewPrivs"), "1", "{expected:?}");
+        assert_eq!(line("file-readable"), "false", "{expected:?}");
+        assert_eq!(line("proc-readable"), "false", "{expected:?}");
+        assert_eq!(line("inet-socket"), "false", "{expected:?}");
+        assert_eq!(line("fork"), "false", "{expected:?}");
+        assert_eq!(line("exec-refused"), "true", "{expected:?}");
+    }
+    drop(held);
+}
+
+/// Clears close-on-exec on `fd`.
+unsafe fn libc_fcntl_clear_cloexec(fd: i32) {
+    // SAFETY: the caller owns `fd`.
+    unsafe {
+        let _ = libc::fcntl(fd, libc::F_SETFD, 0);
+    }
+}
+
+/// Nesting hidden in an internal entity, which the raw-text count cannot
+/// see, is refused from the parsed tree, as too complex (a fail marker), not
+/// as a stopped helper retried on every view.
+#[test]
+fn nesting_hidden_in_an_entity_is_refused_as_too_complex() {
+    use_test_helper();
+    // Each entity wraps the one before in thirty groups; nine of them stand
+    // for 270 levels in a body that shows none (the parser allows ten levels
+    // of references).
+    let wrap = |inner: &str| format!("{}{inner}{}", "<g>".repeat(30), "</g>".repeat(30));
+    let mut entities = format!("<!ENTITY e0 \"{}\">", wrap(""));
+    for level in 1..=8 {
+        entities.push_str(&format!(
+            "<!ENTITY e{level} \"{}\">",
+            wrap(&format!("&e{};", level - 1))
+        ));
+    }
+    let svg = format!(
+        "<?xml version=\"1.0\"?><!DOCTYPE svg [{entities}]><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">&e8;</svg>"
+    );
+    assert!(files_preview::svg::nesting_depth(&svg) < files_preview::svg::MAX_SVG_DEPTH);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entities.svg");
+    fs::write(&path, svg).unwrap();
+    assert_eq!(svg_error(&path), picture::PictureError::TooComplex);
+}
+
+/// What starting one helper per drawing costs over a folder of icons, for
+/// the spec: `cargo test --release -p files-preview --test pictures --
+/// --ignored --nocapture measure_thousand_icons`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_thousand_icons() {
+    use_test_helper();
+    let dir = tempfile::tempdir().unwrap();
+    let icon = dir.path().join("icon.svg");
+    fs::write(
+        &icon,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M4 4h16v16H4z" fill="#3584e4"/><circle cx="12" cy="12" r="5" fill="#fff"/></svg>"##,
+    )
+    .unwrap();
+    for (name, bwrap) in [
+        ("sandbox", PathBuf::from(files_preview::sandbox::BWRAP)),
+        ("limits only", dir.path().join("no-bwrap")),
+    ] {
+        let text = fs::read(&icon).unwrap();
+        let started = Instant::now();
+        for _ in 0..1000 {
+            files_preview::svg::draw_with(
+                &bwrap,
+                Path::new(env!("CARGO_BIN_EXE_files-preview-svg-helper")),
+                text.clone(),
+                256,
+                &CancelToken::new(),
+                files_preview::svg::HELPER_LIMITS,
+            )
+            .unwrap();
+        }
+        println!("{name}: 1000 icons in {:?}", started.elapsed());
+    }
 }

@@ -28,6 +28,7 @@
 //! silently shows an empty pane.
 
 pub mod cancel;
+pub mod confine;
 pub mod folder;
 pub mod image_provider;
 pub mod media;
