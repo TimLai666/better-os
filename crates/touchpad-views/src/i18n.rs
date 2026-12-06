@@ -868,11 +868,6 @@ pub fn reason_sentence(reason: &str, locale: Locale) -> Option<&'static str> {
     }
 }
 
-/// A gesture problem in the person's words. The gesture half reports its
-/// problems as stable keys, sometimes followed by `:` and a technical
-/// detail (`gestures.import.no_such_file: /tmp/x.json`); the key decides the
-/// sentence and the whole string is kept for the details. An unknown key
-/// gets the generic sentence, never the key itself (audit T2).
 /// Every reason an adapter gives for an action it cannot perform, in the
 /// person's words (ticket 131: the Touchpad page showed the adapter's own
 /// English detail). The adapter's detail is technical and stays out of the
@@ -928,6 +923,11 @@ pub fn problem_detail(problem: &str) -> Option<&str> {
     (!detail.is_empty()).then_some(detail)
 }
 
+/// A gesture problem in the person's words. The gesture half reports its
+/// problems as stable keys, sometimes followed by `:` and a technical
+/// detail (`gestures.import.no_such_file: /tmp/x.json`); the key decides the
+/// sentence and the whole string is kept for the details. An unknown key
+/// gets the generic sentence, never the key itself (audit T2).
 pub fn problem_sentence(problem: &str, locale: Locale) -> &'static str {
     let zh = locale.resolved() == Locale::ZhTw;
     let pick = |en: &'static str, zh_tw: &'static str| if zh { zh_tw } else { en };

@@ -52,7 +52,7 @@ pub use definition::{
 };
 pub use ingest::{
     CompositorGesture, CompositorGestureKind, CompositorPhase, EventRecognizer, EventScale,
-    GestureSummary,
+    GNOME_46_SWIPE_HEIGHT_UNITS, GNOME_46_SWIPE_WIDTH_UNITS, GestureSummary,
 };
 pub use merge::merge as merge_profiles;
 pub use plan::{

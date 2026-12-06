@@ -224,34 +224,70 @@ for three minutes while the owner swiped; nothing was written or called):
   | 4 | 4341 ms | 108.4 | −44.4 | workspace.previous |
   | 3 | 153–786 ms | ≤ 15 | ≤ 8 | GNOME's (nothing of ours on 3) |
 
-  A whole swipe is 180 px (0.18 × `swipe_pad_pixels` 1000) and commits at
-  0.6, so 108 px. The slow 89 px swipe reached 0.49 and was released short;
-  the 4.3 s one reached 0.602 and only just passed. Quick swipes were 139 to
-  1038 px. The spread is pointer acceleration: `get_gesture_motion_delta()`
-  is the accelerated figure, which libinput's touchpad acceleration shrinks
-  for slow motion (its documented behaviour, not re-read in its source here), so the
-  same finger travel gives far fewer pixels when it is slow and deliberate.
-  GNOME 46's own `swipeTracker.js` (read from `libshell-14.so`'s gresource)
-  reads `get_gesture_motion_delta_unaccelerated()` and takes 400 of those
-  pixels as a whole horizontal swipe (300 vertical), committing a slow one
-  past half. The extension now sends the unaccelerated figure
+  These are libinput's units, not pixels (below). In 0.2.17 a whole swipe
+  was 180 of them (0.18 × a pad of 1000) and committed at 0.6, so 108. The
+  slow swipe of 89 reached 0.49 and was released short; the 4.3 s one
+  reached 0.602 and only just passed. Quick swipes were 139 to 1038. The
+  spread is pointer acceleration: `get_gesture_motion_delta()` is the
+  accelerated figure, which libinput's touchpad acceleration shrinks for
+  slow motion, so the same finger travel gives far less when it is slow and
+  deliberate. GNOME 46's own `swipeTracker.js` (read from `libshell-14.so`'s
+  gresource, line 144) reads `get_gesture_motion_delta_unaccelerated()`.
+  The extension now sends the unaccelerated figure
   (`a_swipe_is_reported_unaccelerated_like_gnomes_own_tracker` fails on the
-  old file). The thresholds stay: 108 unaccelerated pixels is about half of
-  what GNOME needs for its own slow swipe, so it is not too high, and no
-  unaccelerated figure from this pad has been measured yet. Which gestures
-  the 13:37:32 and 13:45:10 failures were is not known; they were before the
-  capture.
+  old file). Which gestures the 13:37:32 and 13:45:10 failures were is not
+  known; they were before the capture.
+- **The unit and the scale (independent review of PR 43).** Unaccelerated
+  gesture deltas are "normalized to represent those of a device with 1000dpi
+  resolution" (libinput 1.25, `src/libinput.h` lines 2003-2004; Zorin 18 has
+  libinput10 1.25.0), and a touchpad's are also multiplied by
+  `0.9 × TP_MAGIC_SLOWDOWN` (0.2968) in `touchpad_constant_filter`
+  (`src/filter-touchpad.c` lines 41 and 144-165), with the device's dpi set
+  to its x resolution × 25.4 (`src/evdev-mt-touchpad.c` line 3762). Mutter
+  46.2 copies them through (`src/backends/native/meta-seat-impl.c` lines
+  2431-2432 and 2475-2476). So one millimetre of finger travel is
+  1000 / 25.4 × 0.267 ≈ 10.5 units. Keeping a pad of 1000 would have made a
+  whole swipe 180 units (≈ 17 mm), a commit 108 (≈ 10 mm) and arming 18
+  (≈ 1.7 mm). The scale is now per axis and taken from GNOME 46:
+  `swipeTracker.js` lines 15-16 make a whole swipe 400 units across and 300
+  down, and `_getEndProgress` (lines 670-677) commits a slow one past half.
+  `EventScale::default()` is 400 / 2 / (0.18 × 0.6) ≈ 1852 units across and
+  150 / 0.108 ≈ 1389 down, so a slow swipe commits at 200 units (≈ 19 mm)
+  across and 150 (≈ 14 mm) up or down, where GNOME's own does; arming is 33
+  and 25 units against GNOME's 16 for deciding a direction
+  (`a_slow_swipe_commits_where_gnomes_own_swipe_does`). None of it has been
+  measured against the owner's hand.
+- **Direction is the axis that moved most.** `advance` used to arm the first
+  candidate in the preset's order past the arming point and never decide
+  again, so a swipe left whose first units also went up armed the overview
+  (first in the order) and could not commit. It now arms the candidate the
+  motion went furthest towards on that frame, as GNOME's swipe tracker picks
+  its orientation from the larger of the two cumulative deltas
+  (`swipeTracker.js` lines 158-165), ties going to the definition order
+  (`a_diagonal_wobble_at_the_start_arms_the_axis_that_moved_most` fails on
+  the old rule). A motion mostly towards a gesture that is cooling down arms
+  nothing else on the way.
+- **Velocity commit: open.** GNOME commits a quick flick on its velocity
+  (0.6 units per ms, `_getEndProgress`), whatever the distance. This
+  recognizer decides by the value at release, the rule `launcher-platform`'s
+  recognizer shares and must agree with (`recognizer.rs` module docs), so a
+  velocity rule is a change to both and was not added here. A quick flick
+  shorter than 200 units across will be released short until it is.
 - **The journal now says why.** "gesture ended" carries how far the gesture
-  went in the compositor's pixels and what the recognizer made of it: the
+  went, in unaccelerated units, and what the recognizer made of it: the
   gesture it armed, the progress at release, the threshold, the peak, and
   "completed", "released short", "reversed", "nothing armed" (with the
-  nearest gesture and its progress), "no gesture is on for N fingers", "in
-  its cooldown", "the fingers changed", or "the compositor cancelled it".
-  Nothing else about the person is logged. The owner's slow swipe replayed
-  through the service reads: `moved 89 px left and 0 px down;
-  workspace-next reached 0.49 of the 0.60 it needed (peak 0.49): released
-  short, nothing performed`
-  (`a_swipe_that_does_nothing_says_how_far_it_went_and_why`).
+  nearest gesture and its progress), "no gesture is on for N fingers",
+  "every gesture on for N contacts needs a thumb", "{gesture} had just
+  fired: in its cooldown" (naming the gesture the touch went towards), "the
+  fingers changed", "the compositor cancelled it", or that the recognizer
+  did not finish the touch (an end dropped as out of order: the outcome is
+  tied to its touch by number and never borrowed from the gesture before).
+  Nothing else about the person is logged. A swipe shaped like the owner's
+  slow one, replayed through the service under the new scale, reads:
+  `moved 89 units left and 0 units down (unaccelerated); workspace-next
+  reached 0.27 of the 0.60 it needed (peak 0.27): released short, nothing
+  performed` (`a_swipe_that_does_nothing_says_how_far_it_went_and_why`).
 - **The Touchpad page's raw English.** The page put `ActionSupport`'s
   `detail` (the adapter's English sentence) on screen in three places: a
   gesture row's reason, the preset preview's unsupported list, and a binding
@@ -270,10 +306,11 @@ Log out and in once after the update so GNOME loads the new extension, then
 `journalctl --user -b -f -u better-touchpad-gestures.service` and swipe with
 four fingers slowly and quickly, left, right and up. Each "gesture ended" line
 now gives the unaccelerated travel. If a deliberate slow swipe still ends
-"released short", the line gives the travel to set `swipe_pad_pixels` from (a
-whole swipe should be about the travel of a comfortable slow swipe divided by
-0.6 of 0.18); if it ends "nothing armed" or names the wrong gesture, the
-direction rule is what to look at.
+"released short", the line gives the travel to set `EventScale`'s
+`swipe_pad_units_x` or `_y` from (the pad is the travel of a comfortable
+slow swipe divided by 0.108); if quick flicks end "released short", that is
+the open velocity commit above; if a swipe ends "nothing armed" or names the
+wrong gesture, the direction rule is what to look at.
 
 2026-12-06, after a reboot, still 0.2.17: the service attached at login both
 times (14:22:56 and 14:35:07, the adapter after 0.4–0.5 s), and neither

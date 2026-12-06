@@ -259,5 +259,9 @@ not been observed against a hand.
    this against a hand. (Amended 2026-11-22, ticket 131: the swipe path has now
    been seen against the owner's hand. The extension reported the accelerated
    delta, which made a slow swipe fall short; it now reports the unaccelerated
-   one, as GNOME's own swipe tracker does, and the value stays until a hand's
-   unaccelerated travel is in the journal.)
+   one, as GNOME's own swipe tracker does. Those are libinput's units, about
+   10.5 to the millimetre on a touchpad, not pixels, so the single value is
+   now `swipe_pad_units_x` ≈ 1852 and `swipe_pad_units_y` ≈ 1389, taken from
+   GNOME 46's own swipe so a slow swipe commits at 200 and 150 units as
+   GNOME's does, and a swipe arms the direction that moved most. Not yet
+   measured against a hand; ticket 131 has the sources.)

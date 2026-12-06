@@ -294,9 +294,10 @@ impl Extension {
 
 // ── Recorded gesture streams ────────────────────────────────────────────────
 
-/// One whole swipe under the shipped scales: 0.18 of the pad at 1000 pixels to
-/// the pad.
-const WHOLE_SWIPE: f64 = 180.0;
+/// One whole vertical swipe under the shipped scales, in unaccelerated units:
+/// 0.18 of the pad at about 1389 units down it, so a slow one commits at 150,
+/// where GNOME 46's own does (`touchpad_gestures::EventScale`).
+const WHOLE_SWIPE: f64 = 250.0;
 
 /// A four-finger swipe, emitted as the compositor would report it.
 fn swipe(extension: &Extension, dx: f64, dy: f64, from_ms: u64, steps: u64) {

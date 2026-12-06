@@ -110,8 +110,9 @@ pub struct CompositorGesture {
     pub kind: CompositorGestureKind,
     pub phase: CompositorPhase,
     pub fingers: u8,
-    /// Motion since the previous event, in the compositor's unaccelerated
-    /// pixels (the extension after 0.2.17, ticket 131). Swipe only.
+    /// Motion since the previous event, in libinput's unaccelerated units as
+    /// Mutter passes them on (the extension after 0.2.17, ticket 131): see
+    /// [`EventScale`] for what one unit is. Not screen pixels. Swipe only.
     pub dx: f32,
     pub dy: f32,
     /// The pinch scale measured from the start of the gesture; `1.0` at the
@@ -173,36 +174,61 @@ impl CompositorGesture {
     }
 }
 
-/// How a compositor's pixels become a fraction of the pad.
+/// GNOME 46's own figures for a whole touchpad swipe, in the same
+/// unaccelerated units (`swipeTracker.js` in `libshell-14.so`, lines 15-16:
+/// `TOUCHPAD_BASE_HEIGHT = 300`, `TOUCHPAD_BASE_WIDTH = 400`). GNOME commits a
+/// slow swipe once it is past half of these (`_getEndProgress`, lines
+/// 670-677: below the velocity threshold it snaps to the closest point).
+pub const GNOME_46_SWIPE_WIDTH_UNITS: f32 = 400.0;
+pub const GNOME_46_SWIPE_HEIGHT_UNITS: f32 = 300.0;
+
+/// How a compositor's swipe motion becomes a fraction of the pad.
 ///
-/// One number, for the same reason [`RecognizerScale`] is one struct: it is a
-/// recorded starting value and not a measurement. A compositor reports swipe
-/// motion in pixels and never says how big the pad is, so something has to
-/// decide how many pixels a whole pad is worth. Changing this is one edit and
-/// one test.
+/// **The unit.** Mutter 46 passes libinput's unaccelerated gesture deltas on
+/// unchanged (`meta-seat-impl.c` 46.2, lines 2431-2432 and 2475-2476), and
+/// libinput 1.25 documents them as "normalized to represent those of a device
+/// with 1000dpi resolution" (`libinput.h`, lines 2003-2004). On a touchpad it
+/// also multiplies them by `0.9 × TP_MAGIC_SLOWDOWN` (0.2968) so the
+/// unaccelerated speed matches the accelerated plateau
+/// (`filter-touchpad.c`, lines 41 and 144-165; the device's dpi is its x
+/// resolution × 25.4, `evdev-mt-touchpad.c` line 3762). One millimetre of
+/// finger travel is therefore 1000 / 25.4 × 0.9 × 0.2968 ≈ 10.5 units, on any
+/// pad whose kernel driver reports its resolution.
 ///
-/// What a hand did with it (ticket 131, the owner's pad, 2026-11-22, read off
-/// the bus): fifteen swipes, then reported *accelerated*. Eleven quick
-/// four-finger swipes travelled 139 to 1038 px and all performed; a slow one
-/// travelled 89 px (0.49 of a whole swipe, 0.6 needed) and did nothing; a
-/// 4.3 s one travelled 108 px and performed at 0.60. The acceleration, not
-/// this number, was the fault: the extension now reports unaccelerated motion,
-/// as GNOME 46's own swipe tracker reads it (`swipeTracker.js`: 400 such
-/// pixels are a whole horizontal swipe, and a slow one commits past half), so
-/// 1000 stays until the journal's
-/// "gesture ended" lines show unaccelerated travel from a hand.
+/// **The figures.** Chosen so a slow swipe commits at the distance GNOME's
+/// own swipe needs: half of GNOME's whole swipe, 200 units (≈ 19 mm) across
+/// and 150 (≈ 14 mm) up or down. With the shipped
+/// [`RecognizerScale::swipe_travel`] of 0.18 and activation of 0.6 that is
+/// 200 / 0.108 ≈ 1852 units to the pad across and 150 / 0.108 ≈ 1389 down
+/// it; arming (0.10 of a whole swipe) is then 33 and 25 units (≈ 3 and
+/// 2.4 mm), against GNOME's 16 for deciding a swipe's direction. Two axes,
+/// as GNOME has, because its vertical swipe is shorter.
+///
+/// **Not measured against a hand.** Ticket 131 read fifteen of the owner's
+/// swipes off the bus on 2026-11-22, but 0.2.17's extension sent them
+/// *accelerated*, so those figures (a slow swipe of 89 that did nothing,
+/// quick ones of 139 to 1038 that worked, against a commit at 108 when the
+/// pad was 1000 "pixels") say only that the accelerated figure was the
+/// fault. These values come from GNOME's, and the journal's "gesture ended"
+/// lines (travel in units, progress reached, threshold needed) are what to
+/// tune them from once a hand has used them. GNOME also commits a quick
+/// flick on its velocity; this recognizer does not (ticket 131's notes).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EventScale {
-    /// Pixels of compositor swipe motion that count as the full width of the
-    /// pad. With the shipped [`RecognizerScale::swipe_travel`] of 0.18, a whole
-    /// swipe is a fifth of this.
-    pub swipe_pad_pixels: f32,
+    /// Unaccelerated units of horizontal swipe motion that count as the
+    /// full width of the pad.
+    pub swipe_pad_units_x: f32,
+    /// The same for vertical motion.
+    pub swipe_pad_units_y: f32,
 }
 
 impl Default for EventScale {
     fn default() -> Self {
+        let committed_fraction = RecognizerScale::default().swipe_travel
+            * crate::definition::GestureDefinition::DEFAULT_ACTIVATION;
         Self {
-            swipe_pad_pixels: 1000.0,
+            swipe_pad_units_x: GNOME_46_SWIPE_WIDTH_UNITS / 2.0 / committed_fraction,
+            swipe_pad_units_y: GNOME_46_SWIPE_HEIGHT_UNITS / 2.0 / committed_fraction,
         }
     }
 }
@@ -252,6 +278,9 @@ struct Live {
     dy: f32,
     scale: f32,
     angle: f32,
+    /// The recognizer's number for this touch, when the begin frame
+    /// started one; its outcome is read by that number and no other.
+    touch: Option<u64>,
 }
 
 /// What one compositor gesture amounted to, once it ended (ticket 131): how
@@ -321,12 +350,18 @@ impl EventRecognizer {
         self.last.take()
     }
 
-    /// Records the live gesture as ended. Called after the recognizer has
-    /// seen the end, so its outcome is the one for this gesture.
+    /// Records the live gesture as ended. The outcome is the recognizer's for
+    /// this gesture's own touch, read by its number, so an end the
+    /// recognizer dropped (out of order) reports none rather than the
+    /// previous gesture's.
     fn conclude(&mut self) {
         let Some(live) = self.live.take() else {
             return;
         };
+        let outcome = live
+            .touch
+            .and_then(|touch| self.recognizer.outcome_of(touch))
+            .cloned();
         self.last = Some(GestureSummary {
             kind: live.kind,
             fingers: live.fingers,
@@ -334,7 +369,7 @@ impl EventRecognizer {
             dy: live.dy,
             scale: live.scale,
             angle: live.angle,
-            outcome: self.recognizer.last_outcome().cloned(),
+            outcome,
         });
     }
 
@@ -362,9 +397,18 @@ impl EventRecognizer {
                     dy: 0.0,
                     scale: 1.0,
                     angle: 0.0,
+                    touch: None,
                 });
                 let frame = self.frame(event.at_ms);
-                self.recognizer.observe(&frame)
+                let before = self.recognizer.touch_number();
+                let produced = self.recognizer.observe(&frame);
+                let after = self.recognizer.touch_number();
+                if let Some(live) = self.live.as_mut() {
+                    // A begin frame the recognizer dropped, or one that fell
+                    // inside a touch still under way, started no touch.
+                    live.touch = (after != before).then_some(after);
+                }
+                produced
             }
             CompositorPhase::Update => {
                 // An update with no begin behind it is a stream that started
@@ -437,8 +481,8 @@ impl EventRecognizer {
         }
         let contacts = match live.kind {
             CompositorGestureKind::Swipe => {
-                let dx = live.dx / self.events.swipe_pad_pixels;
-                let dy = live.dy / self.events.swipe_pad_pixels;
+                let dx = live.dx / self.events.swipe_pad_units_x;
+                let dy = live.dy / self.events.swipe_pad_units_y;
                 live.base
                     .iter()
                     .map(|contact| ContactPoint {
@@ -552,14 +596,156 @@ mod tests {
             .collect()
     }
 
-    /// The distance in pixels that is one whole swipe under the shipped
-    /// scales: 0.18 of the pad, and 1000 pixels to the pad.
-    const WHOLE_SWIPE_PIXELS: f32 = 180.0;
+    /// The vertical travel, in unaccelerated units, that is one whole swipe
+    /// under the shipped scales.
+    fn whole_swipe_up() -> f32 {
+        EventScale::default().swipe_pad_units_y * RecognizerScale::default().swipe_travel
+    }
+
+    /// The same across.
+    fn whole_swipe_across() -> f32 {
+        EventScale::default().swipe_pad_units_x * RecognizerScale::default().swipe_travel
+    }
+
+    /// Ticket 131: a slow swipe commits at the distance GNOME 46's own needs,
+    /// half of its whole swipe (200 units across, 150 up or down), and not
+    /// before.
+    #[test]
+    fn a_slow_swipe_commits_where_gnomes_own_swipe_does() {
+        let left = |units: f32| {
+            let mut stream = vec![CompositorGesture::swipe(
+                CompositorPhase::Begin,
+                4,
+                0.0,
+                0.0,
+                0,
+            )];
+            for step in 1..=40u64 {
+                stream.push(CompositorGesture::swipe(
+                    CompositorPhase::Update,
+                    4,
+                    -units / 40.0,
+                    0.0,
+                    step * 16,
+                ));
+            }
+            stream.push(CompositorGesture::swipe(
+                CompositorPhase::End,
+                4,
+                0.0,
+                0.0,
+                41 * 16,
+            ));
+            stream
+        };
+        let mut recognizer = preset();
+        assert!(completed(&replay(&mut recognizer, &left(190.0))).is_empty());
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &left(205.0))),
+            vec!["workspace-next"]
+        );
+        let mut recognizer = preset();
+        assert!(completed(&replay(&mut recognizer, &swipe_up(0, 140.0, 8))).is_empty());
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &swipe_up(0, 155.0, 8))),
+            vec!["overview"]
+        );
+        assert!((whole_swipe_across() * 0.6 - 200.0).abs() < 0.01);
+        assert!((whole_swipe_up() * 0.6 - 150.0).abs() < 0.01);
+    }
+
+    /// Ticket 131: a swipe to the left whose first few units wobble up and to
+    /// the left at once arms the direction that moved most, not the first
+    /// gesture in the preset's order (overview, which is up).
+    #[test]
+    fn a_diagonal_wobble_at_the_start_arms_the_axis_that_moved_most() {
+        // The first update moves 45 left and 30 up: both are past arming
+        // and up comes first in the preset.
+        let mut stream = vec![
+            CompositorGesture::swipe(CompositorPhase::Begin, 4, 0.0, 0.0, 0),
+            CompositorGesture::swipe(CompositorPhase::Update, 4, -45.0, -30.0, 16),
+        ];
+        for step in 2..=20u64 {
+            stream.push(CompositorGesture::swipe(
+                CompositorPhase::Update,
+                4,
+                -12.0,
+                0.0,
+                step * 16,
+            ));
+        }
+        stream.push(CompositorGesture::swipe(
+            CompositorPhase::End,
+            4,
+            0.0,
+            0.0,
+            21 * 16,
+        ));
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &stream)),
+            vec!["workspace-next"]
+        );
+
+        // And the mirror: mostly up with a sideways start arms the overview.
+        let mut stream = vec![
+            CompositorGesture::swipe(CompositorPhase::Begin, 4, 0.0, 0.0, 0),
+            CompositorGesture::swipe(CompositorPhase::Update, 4, 36.0, -40.0, 16),
+        ];
+        for step in 2..=20u64 {
+            stream.push(CompositorGesture::swipe(
+                CompositorPhase::Update,
+                4,
+                0.0,
+                -10.0,
+                step * 16,
+            ));
+        }
+        stream.push(CompositorGesture::swipe(
+            CompositorPhase::End,
+            4,
+            0.0,
+            0.0,
+            21 * 16,
+        ));
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &stream)),
+            vec!["overview"]
+        );
+    }
+
+    /// Ticket 131 review: an end frame dropped as out of order never released
+    /// the touch, so the gesture's summary carries no outcome rather than
+    /// the one from the gesture before it.
+    #[test]
+    fn an_end_dropped_out_of_order_reports_no_outcome_rather_than_the_last_one() {
+        let mut recognizer = preset();
+        replay(&mut recognizer, &swipe_up(0, whole_swipe_up(), 8));
+        let first = recognizer.take_ended().expect("the first gesture ended");
+        assert!(matches!(
+            first.outcome,
+            Some(TouchOutcome::Completed { .. })
+        ));
+
+        let stream = [
+            CompositorGesture::swipe(CompositorPhase::Begin, 4, 0.0, 0.0, 1_000),
+            CompositorGesture::swipe(CompositorPhase::Update, 4, 0.0, -20.0, 1_016),
+            // Stamped before the update: the recognizer drops it.
+            CompositorGesture::swipe(CompositorPhase::End, 4, 0.0, 0.0, 1_010),
+        ];
+        replay(&mut recognizer, &stream);
+        let second = recognizer.take_ended().expect("the second gesture ended");
+        assert_eq!(second.dy, -20.0);
+        assert_eq!(second.outcome, None);
+    }
 
     #[test]
     fn a_four_finger_swipe_up_from_the_compositor_is_the_overview_gesture() {
         let mut recognizer = preset();
-        let events = replay(&mut recognizer, &swipe_up(0, WHOLE_SWIPE_PIXELS, 8));
+        let events = replay(&mut recognizer, &swipe_up(0, whole_swipe_up(), 8));
         assert_eq!(completed(&events), vec!["overview"]);
         assert!(kinds(&events).contains(&GestureEventKind::ThresholdCrossed));
         assert!(!recognizer.is_live());
@@ -570,7 +756,7 @@ mod tests {
         let mut recognizer = preset();
         // Half a gesture: past the arming point, nowhere near the 0.6
         // activation threshold.
-        let events = replay(&mut recognizer, &swipe_up(0, WHOLE_SWIPE_PIXELS * 0.4, 8));
+        let events = replay(&mut recognizer, &swipe_up(0, whole_swipe_up() * 0.4, 8));
         assert!(completed(&events).is_empty(), "{events:?}");
         assert_eq!(kinds(&events).last(), Some(&GestureEventKind::Cancel));
     }
@@ -578,7 +764,7 @@ mod tests {
     #[test]
     fn reversing_before_the_fingers_lift_cancels_the_gesture() {
         let mut recognizer = preset();
-        let mut stream = swipe_up(0, WHOLE_SWIPE_PIXELS, 8);
+        let mut stream = swipe_up(0, whole_swipe_up(), 8);
         // Take the end off and push the gesture back down again.
         stream.pop();
         for index in 0..8 {
@@ -586,7 +772,7 @@ mod tests {
                 CompositorPhase::Update,
                 4,
                 0.0,
-                WHOLE_SWIPE_PIXELS / 8.0,
+                whole_swipe_up() / 8.0,
                 200 + index * 16,
             ));
         }
@@ -605,7 +791,7 @@ mod tests {
     #[test]
     fn a_compositor_cancel_cancels_whatever_was_under_way() {
         let mut recognizer = preset();
-        let mut stream = swipe_up(0, WHOLE_SWIPE_PIXELS, 8);
+        let mut stream = swipe_up(0, whole_swipe_up(), 8);
         stream.pop();
         stream.push(CompositorGesture::swipe(
             CompositorPhase::Cancel,
@@ -621,7 +807,7 @@ mod tests {
 
         // And the next gesture is recognized normally rather than being
         // swallowed by the cancelled one.
-        let events = replay(&mut recognizer, &swipe_up(1_000, WHOLE_SWIPE_PIXELS, 8));
+        let events = replay(&mut recognizer, &swipe_up(1_000, whole_swipe_up(), 8));
         assert_eq!(completed(&events), vec!["overview"]);
     }
 
@@ -667,22 +853,19 @@ mod tests {
     fn the_cooldown_swallows_a_repeat_the_same_way_a_replayed_stream_does() {
         let mut recognizer = preset();
         assert_eq!(
-            completed(&replay(
-                &mut recognizer,
-                &swipe_up(0, WHOLE_SWIPE_PIXELS, 8)
-            )),
+            completed(&replay(&mut recognizer, &swipe_up(0, whole_swipe_up(), 8))),
             vec!["overview"]
         );
-        let inside = replay(&mut recognizer, &swipe_up(200, WHOLE_SWIPE_PIXELS, 8));
+        let inside = replay(&mut recognizer, &swipe_up(200, whole_swipe_up(), 8));
         assert!(completed(&inside).is_empty(), "{inside:?}");
-        let outside = replay(&mut recognizer, &swipe_up(1_000, WHOLE_SWIPE_PIXELS, 8));
+        let outside = replay(&mut recognizer, &swipe_up(1_000, whole_swipe_up(), 8));
         assert_eq!(completed(&outside), vec!["overview"]);
     }
 
     #[test]
     fn changing_the_finger_count_mid_gesture_cancels() {
         let mut recognizer = preset();
-        let mut stream = swipe_up(0, WHOLE_SWIPE_PIXELS, 8);
+        let mut stream = swipe_up(0, whole_swipe_up(), 8);
         stream.pop();
         stream.push(CompositorGesture::swipe(
             CompositorPhase::Update,
@@ -707,7 +890,7 @@ mod tests {
     #[test]
     fn the_frame_health_counters_see_the_compositors_own_stalls() {
         let mut recognizer = preset();
-        let mut stream = swipe_up(0, WHOLE_SWIPE_PIXELS, 8);
+        let mut stream = swipe_up(0, whole_swipe_up(), 8);
         // A quarter of a second with nothing delivered.
         for event in stream.iter_mut().skip(4) {
             event.at_ms += 250;

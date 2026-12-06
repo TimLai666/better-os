@@ -602,15 +602,22 @@ GUI or dependency compiles when the relevant command was not executed.
   refusal of a suppression from anyone else (ticket 131) have not run in a
   shell; they are asserted against the file, and the service side against a
   private bus.
-- `ingest::EventScale::swipe_pad_pixels` is 1000, a recorded starting value: a
-  compositor reports swipe motion in pixels and never says how big the pad
-  is. On the owner's pad 0.2.17's extension sent *accelerated* motion, and a
-  slow four-finger swipe came to 89 px (0.49 of the 0.6 needed) and did
-  nothing while quick ones came to 139–1038 px and worked. The extension now
-  sends unaccelerated motion, as GNOME's own `swipeTracker.js` reads it; the
-  value stays until the journal's "gesture ended" lines, which carry the
-  travel, the progress reached and the threshold needed, show unaccelerated
-  travel from a hand.
+- A swipe's motion arrives in libinput's unaccelerated units, not pixels:
+  normalized to a 1000 dpi device and, on a touchpad, scaled by
+  `0.9 × TP_MAGIC_SLOWDOWN`, about 10.5 units to the millimetre (libinput
+  1.25's `libinput.h` and `filter-touchpad.c`; Mutter 46 passes them on
+  unchanged). `ingest::EventScale` is about 1852 units to the pad across and
+  1389 down it, chosen from GNOME 46's own `swipeTracker.js` (a whole swipe
+  is 400 across and 300 down, and a slow one commits past half) so a slow
+  swipe commits at 200 and 150 units (≈ 19 and 14 mm), where GNOME's own
+  does; arming is 33 and 25. A swipe arms the direction that moved most,
+  as GNOME decides its own. None of it has been measured against a hand: on
+  the owner's pad 0.2.17's extension sent *accelerated* motion (a slow swipe
+  of 89 did nothing against a commit at 108, quick ones of 139–1038 worked),
+  which says only that acceleration was the fault. The journal's "gesture
+  ended" lines carry the travel in units, the progress reached and the
+  threshold needed; tune from them. GNOME also commits a quick flick on its
+  velocity, and this recognizer does not (ticket 131).
 - Write the security review the libinput gesture path needs, or record that it
   will not be written. ADR 0008 made it a precondition and ADR 0012 keeps it: a
   user-session process that can read the touchpad can read the keyboard, and

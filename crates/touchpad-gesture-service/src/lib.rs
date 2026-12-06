@@ -810,14 +810,16 @@ fn profile_words(profile: &ProfileKey) -> String {
 
 /// How far a gesture went and what the recognizer made of it, as the "gesture
 /// ended" line carries it (ticket 131). Distances are the compositor's own
-/// figures; nothing else about the person is in it.
+/// figures, in libinput's unaccelerated units (about 10.5 to the millimetre
+/// on a touchpad, see `touchpad_gestures::EventScale`), not pixels; nothing
+/// else about the person is in it.
 pub fn summary_words(summary: &GestureSummary) -> String {
     let moved = match summary.kind {
         CompositorGestureKind::Swipe => {
             let horizontal = if summary.dx < 0.0 { "left" } else { "right" };
             let vertical = if summary.dy < 0.0 { "up" } else { "down" };
             format!(
-                "moved {:.0} px {horizontal} and {:.0} px {vertical}",
+                "moved {:.0} units {horizontal} and {:.0} units {vertical} (unaccelerated)",
                 summary.dx.abs(),
                 summary.dy.abs()
             )
@@ -828,7 +830,9 @@ pub fn summary_words(summary: &GestureSummary) -> String {
         ),
     };
     let decided = match &summary.outcome {
-        None => "the recognizer saw no touch".to_string(),
+        None => "the recognizer did not finish this touch (it never began there, or its \
+                 end arrived out of order and was dropped)"
+            .to_string(),
         Some(TouchOutcome::Completed {
             gesture,
             progress,
@@ -862,9 +866,15 @@ pub fn summary_words(summary: &GestureSummary) -> String {
         Some(TouchOutcome::NoGestureForContacts { contacts }) => {
             format!("no gesture is on for {contacts} fingers")
         }
-        Some(TouchOutcome::InCooldown { contacts }) => {
-            format!("every gesture for {contacts} fingers had just fired: in its cooldown")
+        Some(TouchOutcome::OnlyThumbGestures { contacts }) => {
+            format!("every gesture on for {contacts} contacts needs a thumb, and none was seen")
         }
+        Some(TouchOutcome::InCooldown { contacts, gesture }) => match gesture {
+            Some(gesture) => format!("{gesture} had just fired: in its cooldown"),
+            None => format!(
+                "every gesture for {contacts} fingers it could be had just fired: in its cooldown"
+            ),
+        },
         Some(TouchOutcome::ContactsChanged { from, to, gesture }) => match gesture {
             Some(gesture) => {
                 format!("the fingers changed from {from} to {to}: {gesture} cancelled")

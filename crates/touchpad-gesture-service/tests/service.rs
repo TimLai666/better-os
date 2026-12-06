@@ -532,8 +532,9 @@ fn a_suppression_left_by_an_older_service_is_lifted_when_the_adapter_attaches() 
     assert!(mentions(&run.journal, "from before this service started"));
 }
 
-/// A four-finger swipe to the left, as the owner's slow one arrived on
-/// 2026-11-22: 117 small updates over half a second, 88.7 px in all.
+/// A four-finger swipe to the left shaped like the owner's slow one of
+/// 2026-11-22 (117 small updates over half a second, 88.7 in all, then
+/// reported accelerated): well short of the 200 units a slow swipe needs.
 fn owners_slow_swipe_left(from_ms: u64) -> Vec<SessionEvent> {
     let swipe_x = |phase: u32, fingers: u32, dx: f64, dy: f64, at_ms: u64| {
         SessionEvent::Gesture(ShellGestureEvent::Swipe {
@@ -575,17 +576,18 @@ fn a_swipe_that_does_nothing_says_how_far_it_went_and_why() {
     assert_eq!(
         ended[0],
         "gesture ended: swipe with 4 fingers on an unknown device, the global profile; \
-         moved 89 px left and 0 px down; workspace-next reached 0.49 of the 0.60 it needed \
-         (peak 0.49): released short, nothing performed"
+         moved 89 units left and 0 units down (unaccelerated); workspace-next reached 0.27 \
+         of the 0.60 it needed (peak 0.27): released short, nothing performed"
     );
     assert_eq!(
         ended[1],
         "gesture ended: swipe with 3 fingers on an unknown device, the global profile; \
-         moved 0 px right and 5 px up; no gesture is on for 3 fingers"
+         moved 0 units right and 5 units up (unaccelerated); no gesture is on for 3 fingers"
     );
     assert!(
         ended[2].ends_with(
-            "moved 0 px right and 320 px up; overview reached 1.00 of the 0.60 it needed: completed"
+            "moved 0 units right and 320 units up (unaccelerated); overview reached 1.00 of the 0.60 \
+             it needed: completed"
         ),
         "{}",
         ended[2]

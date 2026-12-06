@@ -281,8 +281,16 @@ pub enum TouchOutcome {
     },
     /// No gesture is switched on for this many contacts.
     NoGestureForContacts { contacts: usize },
-    /// Every gesture for this many contacts had just fired.
-    InCooldown { contacts: usize },
+    /// The gestures for this many contacts all need a thumb, and the frame
+    /// source saw none (a compositor never labels one).
+    OnlyThumbGestures { contacts: usize },
+    /// A gesture had just fired and was in its cooldown. `gesture` is the one
+    /// the touch moved towards, when it was one; `None` when every gesture
+    /// this touch could have been was cooling down from the start.
+    InCooldown {
+        contacts: usize,
+        gesture: Option<GestureId>,
+    },
     /// The number of contacts changed during the touch.
     ContactsChanged {
         from: usize,
@@ -344,11 +352,19 @@ pub struct Recognizer {
     /// The candidate nearest to arming in the touch under way, while nothing
     /// has armed: what the journal names when nothing did.
     closest: Option<(usize, f32)>,
+    /// Gestures of the touch's own family that were left out because they
+    /// were cooling down, and the one of them the touch moved furthest
+    /// towards: when nothing arms, that is the reason (ticket 131).
+    cooling: Vec<usize>,
+    closest_cooling: Option<(usize, f32)>,
     /// How the current touch ended, once that is decided. Cleared when the
     /// next touch begins.
     outcome: Option<TouchOutcome>,
-    /// How the last finished touch ended.
-    last_outcome: Option<TouchOutcome>,
+    /// Counts touches: each one that begins gets the next number, so an
+    /// outcome is tied to its touch and never read for another.
+    touch: u64,
+    /// How the last finished touch ended, with that touch's number.
+    last_outcome: Option<(u64, TouchOutcome)>,
 }
 
 impl Recognizer {
@@ -367,7 +383,10 @@ impl Recognizer {
             cooldown_until: BTreeMap::new(),
             health: FrameHealth::default(),
             closest: None,
+            cooling: Vec::new(),
+            closest_cooling: None,
             outcome: None,
+            touch: 0,
             last_outcome: None,
         }
     }
@@ -375,7 +394,22 @@ impl Recognizer {
     /// How the touch that finished last ended (ticket 131). `None` before the
     /// first one finishes.
     pub fn last_outcome(&self) -> Option<&TouchOutcome> {
-        self.last_outcome.as_ref()
+        self.last_outcome.as_ref().map(|(_, outcome)| outcome)
+    }
+
+    /// The number of the touch that began most recently; `0` before any.
+    pub fn touch_number(&self) -> u64 {
+        self.touch
+    }
+
+    /// How touch number `touch` ended, or `None` when it has not finished
+    /// (its lift was dropped, or it is still under way) or another touch
+    /// finished since.
+    pub fn outcome_of(&self, touch: u64) -> Option<&TouchOutcome> {
+        self.last_outcome
+            .as_ref()
+            .filter(|(number, _)| *number == touch)
+            .map(|(_, outcome)| outcome)
     }
 
     /// Records how the current touch ended, unless that was already decided:
@@ -389,8 +423,10 @@ impl Recognizer {
     /// The touch is over: what was decided becomes the last outcome, and a
     /// touch nothing was decided about leaves none rather than the one before.
     fn finish_touch(&mut self) {
-        self.last_outcome = self.outcome.take();
+        self.last_outcome = self.outcome.take().map(|outcome| (self.touch, outcome));
         self.closest = None;
+        self.cooling.clear();
+        self.closest_cooling = None;
     }
 
     pub fn definitions(&self) -> &[GestureDefinition] {
@@ -483,8 +519,10 @@ impl Recognizer {
         let has_thumb = frame.has_thumb();
 
         // A new touch: whatever the last one decided is already recorded.
+        self.touch += 1;
         self.outcome = None;
         self.closest = None;
+        self.closest_cooling = None;
 
         let for_count: Vec<usize> = self
             .definitions
@@ -513,21 +551,39 @@ impl Recognizer {
             .filter(|index| !self.definitions[*index].thumb_required)
             .collect();
 
-        self.candidates = if has_thumb && !with_thumb.is_empty() {
+        let thumb_family = has_thumb && !with_thumb.is_empty();
+        self.candidates = if thumb_family {
             with_thumb
         } else {
             without_thumb
         };
+        // The same family's gestures that only their cooldown kept out.
+        self.cooling = for_count
+            .iter()
+            .copied()
+            .filter(|index| {
+                let gesture = &self.definitions[*index];
+                gesture.thumb_required == thumb_family && self.in_cooldown(&gesture.id, frame.at_ms)
+            })
+            .collect();
         self.suppressed = self.candidates.is_empty();
         if self.suppressed {
             let contacts = frame.contacts.len();
+            let family_exists = for_count
+                .iter()
+                .any(|index| self.definitions[*index].thumb_required == thumb_family);
             self.decide(if for_count.is_empty() {
                 TouchOutcome::NoGestureForContacts { contacts }
-            } else if matching.is_empty() {
-                TouchOutcome::InCooldown { contacts }
+            } else if !self.cooling.is_empty() {
+                TouchOutcome::InCooldown {
+                    contacts,
+                    gesture: None,
+                }
+            } else if !family_exists {
+                // Gestures exist for the count, but every one of them needs
+                // a thumb and none was seen.
+                TouchOutcome::OnlyThumbGestures { contacts }
             } else {
-                // Gestures exist for the count, but only in the other thumb
-                // family: none of them can be made with these contacts.
                 TouchOutcome::NoGestureForContacts { contacts }
             });
         }
@@ -539,20 +595,41 @@ impl Recognizer {
         let mut events = Vec::new();
 
         let Some(active) = self.active.clone() else {
-            // Nothing has armed yet. The first candidate to get far enough
-            // wins, in definition order, so the outcome does not depend on
-            // floating-point ties. The one that came nearest is kept for the
-            // journal, which names it when nothing arms (ticket 131).
-            let mut armed: Option<(usize, f32)> = None;
+            // Nothing has armed yet. Of the candidates past the arming point
+            // on this frame, the one the motion went furthest towards wins:
+            // for swipes, the axis that moved most, as GNOME's own swipe
+            // tracker decides it (ticket 131: a swipe to the left whose first
+            // units also went up used to arm the overview, first in the
+            // preset's order, and then could not commit). A tie goes to the
+            // first in definition order, so floating-point noise decides
+            // nothing. The nearest candidate, and the nearest of those that
+            // were cooling down, are kept for the journal.
+            let mut furthest: Option<(usize, f32)> = None;
             for index in self.candidates.clone() {
                 let progress = self.progress_of(index, &origin, frame);
-                if self.closest.is_none_or(|(_, best)| progress > best) {
-                    self.closest = Some((index, progress));
-                }
-                if armed.is_none() && progress >= self.scale.arm_progress {
-                    armed = Some((index, progress));
+                if furthest.is_none_or(|(_, best)| progress > best) {
+                    furthest = Some((index, progress));
                 }
             }
+            if let Some((index, progress)) = furthest
+                && self.closest.is_none_or(|(_, best)| progress > best)
+            {
+                self.closest = Some((index, progress));
+            }
+            let mut cooling_now = 0.0_f32;
+            for index in self.cooling.clone() {
+                let progress = self.progress_of(index, &origin, frame);
+                cooling_now = cooling_now.max(progress);
+                if self.closest_cooling.is_none_or(|(_, best)| progress > best) {
+                    self.closest_cooling = Some((index, progress));
+                }
+            }
+            // A motion mostly towards a gesture that is cooling down is that
+            // gesture repeated, swallowed by its cooldown; it does not arm
+            // whichever other direction it drifted in.
+            let armed = furthest.filter(|(_, progress)| {
+                *progress >= self.scale.arm_progress && *progress >= cooling_now
+            });
             if let Some((index, progress)) = armed {
                 let gesture = &self.definitions[index];
                 let crossed = progress >= gesture.activation_threshold.get();
@@ -674,13 +751,27 @@ impl Recognizer {
                     events.extend(self.tap_on_release(at_ms));
                 }
                 if self.origin.is_some() {
-                    let closest = self
-                        .closest
-                        .map(|(index, progress)| (self.definitions[index].id.clone(), progress));
-                    self.decide(TouchOutcome::NeverArmed {
-                        closest,
-                        arm: self.scale.arm_progress,
+                    let nearest = self.closest.map(|(_, progress)| progress).unwrap_or(0.0);
+                    // The touch went towards a gesture that had just fired,
+                    // further than towards anything it could still be: the
+                    // cooldown is why nothing happened.
+                    let cooled = self.closest_cooling.filter(|(_, progress)| {
+                        *progress >= self.scale.arm_progress && *progress > nearest
                     });
+                    if let Some((index, _)) = cooled {
+                        self.decide(TouchOutcome::InCooldown {
+                            contacts: self.origin.as_ref().map_or(0, |origin| origin.contacts),
+                            gesture: Some(self.definitions[index].id.clone()),
+                        });
+                    } else {
+                        let closest = self.closest.map(|(index, progress)| {
+                            (self.definitions[index].id.clone(), progress)
+                        });
+                        self.decide(TouchOutcome::NeverArmed {
+                            closest,
+                            arm: self.scale.arm_progress,
+                        });
+                    }
                 }
             }
         }
@@ -1542,7 +1633,49 @@ mod tests {
         ));
         assert_eq!(
             recognizer.last_outcome(),
-            Some(&TouchOutcome::InCooldown { contacts: 4 })
+            Some(&TouchOutcome::InCooldown {
+                contacts: 4,
+                gesture: None
+            })
+        );
+
+        // The whole preset: the other three four-finger swipes are still
+        // there, but the repeat went up, towards the overview that just
+        // fired. Its cooldown is the reason, and nothing else arms on the
+        // way (review of ticket 131).
+        let mut recognizer = preset_recognizer();
+        let overview = gesture("overview");
+        let first = synthetic::complete(&overview, scale);
+        let ended_at = first.last().unwrap().at_ms;
+        recognizer.replay(&first);
+        let mut repeat = synthetic::after(synthetic::complete(&overview, scale), ended_at + 10);
+        // A slight sideways drift on the way up, well past arming.
+        let frames = repeat.len() as f32;
+        for (step, frame) in repeat.iter_mut().enumerate() {
+            for contact in &mut frame.contacts {
+                contact.x -= 0.03 * step as f32 / frames;
+            }
+        }
+        let events = recognizer.replay(&repeat);
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::InCooldown {
+                contacts: 4,
+                gesture: Some(GestureId::new("overview").unwrap())
+            })
+        );
+
+        // Four contacts with no thumb seen, and the only four-contact
+        // gestures switched on need one: not "nothing is on for 4".
+        let launcher = gesture("launcher");
+        let mut recognizer = Recognizer::new(vec![launcher.clone()]);
+        let mut without_thumb = launcher;
+        without_thumb.thumb_required = false;
+        recognizer.replay(&synthetic::complete(&without_thumb, scale));
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::OnlyThumbGestures { contacts: 4 })
         );
     }
 
