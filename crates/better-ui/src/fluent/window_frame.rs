@@ -313,6 +313,7 @@ pub fn frame_look_for(
         Some(rendered) => {
             let images = images_for(&rendered, window, cx);
             follow_drawn_accent(Some(&rendered), cx);
+            follow_drawn_scrollbar(rendered.scrollbar, dark, cx);
             if state == window_state(window) {
                 let looks = cx.default_global::<LastLooks>();
                 looks.0.insert(last, (rendered.clone(), images.clone()));
@@ -416,6 +417,28 @@ pub fn follow_desktop_accent(window: &mut Window, cx: &mut App) {
         None if service.gave_up() => follow_drawn_accent(None, cx),
         None => {}
     }
+}
+
+/// The overlay scrollbar's colours the desktop's theme gave the last GTK
+/// drawing, light and dark (ticket 332).
+#[derive(Default)]
+struct DesktopScrollbar([Option<system_frame::ScrollbarStyle>; 2]);
+
+impl Global for DesktopScrollbar {}
+
+fn follow_drawn_scrollbar(style: Option<system_frame::ScrollbarStyle>, dark: bool, cx: &mut App) {
+    if let Some(style) = style {
+        cx.default_global::<DesktopScrollbar>().0[dark as usize] = Some(style);
+    }
+}
+
+/// How to colour the overlay scrollbar ([`super::scrollbar`]): as the
+/// desktop's theme does once GTK has drawn a frame in this appearance, and
+/// as libadwaita does until then or without GTK.
+pub fn scrollbar_style(dark: bool, cx: &App) -> system_frame::ScrollbarStyle {
+    cx.try_global::<DesktopScrollbar>()
+        .and_then(|styles| styles.0[dark as usize])
+        .unwrap_or_else(|| system_frame::fallback_scrollbar(dark))
 }
 
 pub fn rgba(color: Color) -> Rgba {

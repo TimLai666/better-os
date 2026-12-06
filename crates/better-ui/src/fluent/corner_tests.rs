@@ -22,27 +22,29 @@ use crate::system_frame::{
     CornerRadii, DesktopSettings, Rect, Tiled, WindowShape, WindowState, fallback_look,
 };
 
-const W: f32 = 480.0;
-const H: f32 = 360.0;
+pub(super) const W: f32 = 480.0;
+pub(super) const H: f32 = 360.0;
 const R: f32 = 15.0;
 
-fn shape() -> WindowShape {
+pub(super) fn shape() -> WindowShape {
     WindowShape::new(Rect::new(0.0, 0.0, W, H), CornerRadii::uniform(R))
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Overlay,
     Nav,
+    /// The same pane in its icon-only width.
+    CompactNav,
     Diff,
     Scrollbar,
 }
 
-struct Harness {
+pub(super) struct Harness {
     kind: Kind,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     list: UniformListScrollHandle,
-    clicked: Vec<usize>,
+    pub(super) clicked: Vec<usize>,
 }
 
 impl Render for Harness {
@@ -73,7 +75,7 @@ impl Render for Harness {
                 ))
                 .into_any_element(),
             // A pane with no footer, so its list reaches the bottom corner.
-            Kind::Nav => {
+            Kind::Nav | Kind::CompactNav => {
                 let this = cx.entity().downgrade();
                 let entries = (0..40)
                     .map(|i| {
@@ -81,6 +83,7 @@ impl Render for Harness {
                     })
                     .collect();
                 NavigationView::new("nav", entries, None)
+                    .compact(matches!(self.kind, Kind::CompactNav))
                     .on_select(move |index, _, cx| {
                         let _ = this.update(cx, |h, cx| {
                             h.clicked.push(index);
@@ -132,7 +135,10 @@ impl Render for Harness {
     }
 }
 
-fn harness(cx: &mut TestAppContext, kind: Kind) -> (Entity<Harness>, &mut VisualTestContext) {
+pub(super) fn harness(
+    cx: &mut TestAppContext,
+    kind: Kind,
+) -> (Entity<Harness>, &mut VisualTestContext) {
     cx.update(gpui_component::init);
     let (view, cx) = cx.add_window_view(move |_, _| Harness {
         kind,

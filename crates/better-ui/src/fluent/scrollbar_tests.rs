@@ -199,3 +199,103 @@ fn the_thumb_follows_the_scroll_and_dragging_it_back_gives_the_same_offset() {
     .unwrap();
     assert_eq!(f32::from(end.bottom()), 500.0 - END_GAP);
 }
+
+#[test]
+fn the_thumb_takes_the_themes_share_of_the_text_colour_and_its_outline() {
+    use super::scrollbar::colors;
+    use crate::system_frame::{Color, ScrollbarStyle, fallback_scrollbar};
+    // ZorinBlue-Dark, as GTK draws it: 25, 50, 75 % of the text colour, a
+    // 10 % track, and `alpha(#161c1f, 0.35)` / `0.6` around the thumb.
+    let ink = Color::rgb(0x161c1f);
+    let zorin = ScrollbarStyle {
+        thumb: [0.25, 0.5, 0.75],
+        track: 0.1,
+        outline: [ink.alpha(0.35), ink.alpha(0.6)],
+    };
+    let p = &super::DARK;
+    let text = p.text_primary.a;
+    let alpha = |c: gpui::Hsla| c.a;
+    let (rest, track, outline) = colors(p, &zorin, Width::Thin, false, false);
+    assert!((alpha(rest) - 0.25 * text).abs() < 1e-4);
+    assert!((alpha(track) - 0.1 * text).abs() < 1e-4);
+    let drawn = gpui::Rgba::from(outline);
+    let want = super::window_frame::rgba(ink.alpha(0.35));
+    for (a, b) in [
+        (drawn.r, want.r),
+        (drawn.g, want.g),
+        (drawn.b, want.b),
+        (drawn.a, want.a),
+    ] {
+        assert!((a - b).abs() < 1.0 / 255.0, "{drawn:?} {want:?}");
+    }
+    let (over, _, wide) = colors(p, &zorin, Width::Wide, true, false);
+    assert!((alpha(over) - 0.5 * text).abs() < 1e-4);
+    assert!((alpha(wide) - 0.6).abs() < 1e-4);
+    let (dragged, _, _) = colors(p, &zorin, Width::Wide, true, true);
+    assert!((alpha(dragged) - 0.75 * text).abs() < 1e-4);
+    // Without GTK, libadwaita's: 20 %, and half-black at 35 % in dark.
+    let adwaita = fallback_scrollbar(true);
+    assert_eq!(adwaita.thumb, [0.2, 0.4, 0.6]);
+    assert!((adwaita.outline[0].a - 0.175).abs() < 1e-6);
+    assert_eq!(
+        fallback_scrollbar(false).outline[0],
+        Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.35
+        }
+    );
+}
+
+#[test]
+fn a_share_is_the_drawn_opacity_over_the_text_colours() {
+    use crate::system_frame::ScrollbarStyle;
+    // Adwaita light draws `alpha(currentColor, 0.2)` with a text colour of
+    // `rgba(0, 0, 6, 0.8)`: 0.16 drawn, 0.2 of the text colour.
+    assert!((ScrollbarStyle::fraction(0.16, 0.8) - 0.2).abs() < 1e-6);
+    assert_eq!(ScrollbarStyle::fraction(0.25, 1.0), 0.25);
+    assert_eq!(ScrollbarStyle::fraction(0.3, 0.0), 0.0);
+}
+
+#[test]
+fn it_takes_presses_only_in_the_rows_gap_until_it_is_widened() {
+    use super::scrollbar::{REST_HIT, WIDE_HIT, hit_zone};
+    let track = strip(0.0, 48.0, 0.0, 400.0);
+    let rest = hit_zone(track, Width::Thin);
+    let wide = hit_zone(track, Width::Wide);
+    assert_eq!(f32::from(rest.right()), 48.0);
+    // At rest: the 8px the rows leave, the thin thumb inside it.
+    assert_eq!(f32::from(rest.left()), 48.0 - 8.0);
+    assert_eq!(REST_HIT, 8.0);
+    let bar = thumb(track, extents()[1], Width::Thin, 1.0).unwrap();
+    assert!(bar.left() >= rest.left() && bar.right() <= rest.right());
+    // Widened: the 8px column and its gap to the edge.
+    assert_eq!(f32::from(wide.left()), 48.0 - WIDE_HIT);
+    let bar = thumb(track, extents()[1], Width::Wide, 1.0).unwrap();
+    assert!(bar.left() >= wide.left() && bar.right() <= wide.right());
+}
+
+#[test]
+fn shown_while_scrolling_means_for_a_second_after_or_under_the_pointer() {
+    use super::scrollbar::{HIDE_AFTER, Show, shown};
+    let at = std::time::Instant::now();
+    assert!(shown(Show::Always, false, false, None, at));
+    assert!(!shown(Show::WhileScrolling, false, false, None, at));
+    assert!(shown(
+        Show::WhileScrolling,
+        false,
+        false,
+        Some(at),
+        at + HIDE_AFTER / 2
+    ));
+    assert!(!shown(
+        Show::WhileScrolling,
+        false,
+        false,
+        Some(at),
+        at + HIDE_AFTER
+    ));
+    assert!(shown(Show::WhileScrolling, true, false, None, at));
+    assert!(shown(Show::WhileScrolling, false, true, None, at));
+}

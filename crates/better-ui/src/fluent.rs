@@ -59,6 +59,8 @@ pub mod window_frame;
 mod corner_tests;
 #[cfg(test)]
 mod interaction_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod scrollbar_interaction_tests;
 #[cfg(test)]
 mod scrollbar_tests;
 #[cfg(test)]

@@ -69,7 +69,7 @@ GNOME Shell 46 at scale 1 and 2 (`gtk-reference/`):
 | gap to the track's ends | 7px | 7px |
 | track | none | 8px, 10% of the text colour |
 | thumb colour | 25% of the text colour (Adwaita 20%) | 50% over the thumb, 75% dragging (Adwaita 40%, 60%) |
-| outline | 1px, 35% (white in light, half-black in dark) | 1px, 60% |
+| outline | 1px, 35% (ZorinBlue: white in light, `#161c1f` in dark; Adwaita: white, half-black) | 1px, 60% |
 
 Measured at scale 1: thumb 3 device pixels with a 1-pixel outline, 3 pixels
 from the scroll area's edge; under the pointer 8 pixels, 6 from the edge,
@@ -94,3 +94,22 @@ pad on Better Touchpad's scrolling page uses gpui-component's own
 `overflow_scrollbar()` (both axes, inside its bordered box, whole), and a
 multi-line text box (Better Git's commit message) gets gpui-component's
 scrollbar inside the input. Both are whole, and thicker than the desktop's.
+
+Review of the first round (PR 47), fixed in the second:
+
+- The colours follow the theme: the frame service draws the scrollbar's
+  nodes with GTK and reads each part's share of the text colour and the
+  outline (`system_frame::gtk::Renderer::scrollbar`,
+  `system_frame::ScrollbarStyle`); libadwaita's values stand in until GTK
+  has answered and without GTK.
+- It takes the pointer only in the 8px the rows leave at the edge at rest,
+  and in the widened thumb's 14px while widened, blocking the rows' hover
+  there (wheel still scrolls). GTK widens within 5px of its 9px scrollbar
+  and stays wide within 10px of its 20px (`INDICATOR_CLOSE_DISTANCE`,
+  `INDICATOR_FAR_DISTANCE`, `coords_close_to_indicator` in
+  `gtk/gtkscrolledwindow.c`, 4.14.5), which reaches over content; the kit
+  keeps the rows' highlight the rows'.
+- A drag ends on a move or a window leave with no button held, so a
+  release the compositor swallowed never leaves the list following the
+  pointer; while dragging nothing else under the pointer takes it or
+  shows hover.
