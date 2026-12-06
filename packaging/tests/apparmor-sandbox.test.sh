@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015,SC2034 # checks read "test && pass || fail"; the better_os_* variables are read by the sourced fragment
+# shellcheck disable=SC1091,SC2015,SC2034,SC2317 # the fragment is sourced from the repository at run time; checks read "test && pass || fail"; the better_os_* variables are read by the sourced fragment; the stand-ins are run through those variables
 # Drives packaging/maintainer/apparmor-sandbox.sh (ticket 331, ADR 0049)
 # against a scratch /etc/apparmor.d and cache, with stand-ins for
 # apparmor_parser and aa-enabled that record what they were asked. Nothing
@@ -13,7 +13,6 @@ FAILURES=0
 fail() { printf 'FAIL: %s\n' "$1" >&2; FAILURES=$((FAILURES + 1)); }
 pass() { printf 'ok: %s\n' "$1"; }
 
-# shellcheck source=packaging/maintainer/apparmor-sandbox.sh
 . "$ROOT_DIR/packaging/maintainer/apparmor-sandbox.sh"
 
 better_os_apparmor_source="$WORK_DIR/usr/lib/better-os/apparmor/better-files-sandbox"

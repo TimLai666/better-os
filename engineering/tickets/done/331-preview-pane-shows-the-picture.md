@@ -115,3 +115,15 @@ and the grid's thumbnails were.
   never marked failed. On stock Ubuntu 24.04 the thumbnailer sandbox cannot
   start (AppArmor's user-namespace restriction); the pane says so, and a
   profile for Better Files is the owner's decision.
+- Third review and the owner's decision (2026-12-06): the drawing helper
+  confines itself (no_new_privs, Landlock with no rule, a seccomp allow-list
+  measured with strace) and inherits only the standard descriptors; nesting
+  hidden in entities is refused from the parsed tree; helper I/O failures
+  and malformed answers are retried, not marked failed. On the owner's
+  decision (ADR 0049) every sandbox is made through the launcher
+  `/usr/libexec/better-files/sandbox`, whose AppArmor profile lets it make a
+  user namespace on stock Ubuntu 24.04; the package installs, loads, unloads
+  and removes the profile, only where AppArmor reads it. Not seen: the
+  package installed on a stock 24.04 desktop and the profile loaded there
+  at boot; CI loads the profile on its stock runner and checks the launcher
+  makes the sandbox where bubblewrap alone cannot.
