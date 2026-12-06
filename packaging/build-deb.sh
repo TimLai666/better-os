@@ -241,7 +241,7 @@ PACKAGE_SYSTEM_FRAGMENT=""
 #                      postrm unload and remove it (packaging/maintainer/
 #                      apparmor-sandbox.sh, ticket 331, ADR 0049)
 PACKAGE_APPARMOR_PROFILE=""
-  a session bus name Better Defaults can make this
+#   PACKAGE_ACTIVATION_NAME  a session bus name Better Defaults can make this
 #                      package what the bus starts for (ADR 0041), with
 #   PACKAGE_ACTIVATION_EXEC  the exact Exec= line it writes; the postrm built
 #                      from packaging/maintainer/files-activation.sh removes
