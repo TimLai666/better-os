@@ -1325,7 +1325,6 @@ for required_file in \
     "$splash_dir/lock.png" \
     "$splash_dir/entry.png" \
     "$splash_dir/bullet.png" \
-    "$splash_dir/box.png" \
     "$splash_dir/capslock.png" \
     usr/share/doc/better-boot-splash/copyright \
     usr/share/doc/better-boot-splash/THIRD-PARTY-LICENSES.md; do
@@ -1361,10 +1360,22 @@ for frame in "${frames[@]}"; do
         exit 1
     }
 done
-# Nothing else: the theme, its grub colour, its images, and the notices.
-splash_files="$(cd "$splash_extract" && find . -type f | wc -l)"
-if [[ "$splash_files" -ne 70 ]]; then
-    printf '%s ships %d files, not 70:\n%s\n' "$splash_name" "$splash_files" "$(cd "$splash_extract" && find . -type f | sort)" >&2
+# Nothing else: the theme, its grub colour, its images, and the notices. No
+# background.png (a frame covers the mark with the flat background colour,
+# which a background image would show through) and no box.png (the field has
+# no card).
+unexpected="$(
+    cd "$splash_extract" && find . -type f | sed 's|^\./||' | grep -Ev \
+        "^($splash_dir/(better-os\.(plymouth|grub)|(watermark|lock|entry|bullet|capslock)\.png|throbber-[0-9]{4}\.png)|usr/share/doc/better-boot-splash/(copyright|THIRD-PARTY-LICENSES\.md))$" || true
+)"
+if [[ -n "$unexpected" ]]; then
+    printf '%s ships files it should not:\n%s\n' "$splash_name" "$unexpected" >&2
+    exit 1
+fi
+splash_direction="$(tr -d '[:space:]' < "$ROOT_DIR/packaging/boot-splash/directions/DEFAULT")"
+splash_theme_source="$ROOT_DIR/packaging/boot-splash/directions/$splash_direction.plymouth"
+if [[ ! -f "$splash_theme_source" ]]; then
+    printf 'packaging/boot-splash/directions/DEFAULT names no theme file: %s\n' "$splash_direction" >&2
     exit 1
 fi
 theme_file="$splash_extract/$splash_dir/better-os.plymouth"
@@ -1388,8 +1399,14 @@ if grep -Eiq '^UseEndAnimation=(1|y|yes|true)$' "$theme_file"; then
     printf 'The boot splash turns an end animation on\n' >&2
     exit 1
 fi
-cmp "$ROOT_DIR/packaging/boot-splash/better-os.plymouth" "$theme_file" >/dev/null || {
-    printf 'The packaged theme file is not packaging/boot-splash/better-os.plymouth\n' >&2
+cmp "$splash_theme_source" "$theme_file" >/dev/null || {
+    printf 'The packaged theme file is not packaging/boot-splash/directions/%s.plymouth\n' "$splash_direction" >&2
+    exit 1
+}
+# The frames cover the mark with the background, which is invisible only on
+# one flat colour.
+[[ "$(sed -n 's/^BackgroundStartColor=//p' "$theme_file")" == "$(sed -n 's/^BackgroundEndColor=//p' "$theme_file")" ]] || {
+    printf 'The boot splash background is not one flat colour\n' >&2
     exit 1
 }
 # shellcheck disable=SC2016 # the maintainer script's own text, unexpanded

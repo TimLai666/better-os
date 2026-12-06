@@ -1181,6 +1181,11 @@ pub enum ManagerError {
     /// The manager was asked to remove itself.
     #[error("manager.error.cannot_remove_self:{0}")]
     CannotRemoveSelf(ComponentId),
+    /// The component is either installed or removed (its manifest says
+    /// `remove_to_turn_off`): turning it off would need root, which only its
+    /// package's own scripts have, so only Remove turns it off.
+    #[error("manager.error.remove_to_turn_off:{0}")]
+    RemoveToTurnOff(ComponentId),
     #[error("manager.error.incompatible:{component}")]
     Incompatible { component: ComponentId },
     #[error("manager.error.conflict:{component}:{conflict}")]
@@ -2171,6 +2176,9 @@ impl Manager {
                 let Some(record) = record else {
                     return Err(ManagerError::NotInstalled(id.clone()));
                 };
+                if manifest.remove_to_turn_off {
+                    return Err(ManagerError::RemoveToTurnOff(id.clone()));
+                }
                 if !record.enabled {
                     return Err(ManagerError::AlreadyDisabled(id.clone()));
                 }

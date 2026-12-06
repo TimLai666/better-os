@@ -136,16 +136,16 @@ schema fixture，不列入正式 release matrix。
 36 個 `.deb.sha256`，加上 `LICENSE` 與 `third-party-licenses.md` 共 74 個 assets。以下各 release 的數字描述的是當時發佈的內容，不隨之改寫。
 
 ticket 325 加了第十一個套件 `better-boot-splash`（ADR 0048）：Better OS 的
-plymouth 開機畫面，是 two-step 佈景檔、GRUB 底色檔和 66 張 PNG，沒有執行檔。
-圖檔由 `crates/boot-splash-art` 在 `build-deb.sh` 裡從 `packaging/boot-splash/art`
-的 SVG 產生，repository 不放 PNG。內容與架構無關，但仍和
+plymouth 開機畫面，是 two-step 佈景檔、GRUB 底色檔和 65 張 PNG，沒有執行檔。
+佈景檔與圖檔由 `crates/boot-splash-art` 在 `build-deb.sh` 裡依 `packaging/boot-splash/directions/DEFAULT`
+指定的設計方向產生，repository 不放 PNG。內容與架構無關，但仍和
 `better-shell-adapter` 一樣依 release 與 architecture 各建一份
 （`Architecture: amd64` 或 `arm64`），ADR 0002 的 asset 命名、manifest 的四個
 variant 與 `install.sh` 的對照表都不用改。`install.sh` 不裝它，它由 Better
 Manager 安裝。postinst 把它登記為 `default.plymouth` alternative（priority 300），
 prerm 移除，並在選中的佈景改變時，於 transient system unit 裡重建每個 kernel 的
 initramfs。`Depends` 是 `plymouth, plymouth-label, initramfs-tools`。
-`verify-deb.sh` 檢查它的 70 個檔案、七個 mode 的 `UseEndAnimation=false` 與
+`verify-deb.sh` 檢查它只裝佈景檔、圖檔與授權檔、七個 mode 的 `UseEndAnimation=false` 與
 maintainer scripts；`packaging/boot-splash/container/run.sh` 在 CI 的容器裡
 實際安裝、移除並讀每個 initramfs。第一個帶它的 release 有 44 個 `.deb`、44 個
 `.deb.sha256`，共 90 個 assets。

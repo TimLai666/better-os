@@ -101,6 +101,7 @@ pub fn manifest(id: &str, integrations: Vec<DefaultIntegration>) -> ComponentMan
         release_notes: Vec::new(),
         default_integrations: integrations,
         hardware_support: None,
+        remove_to_turn_off: false,
     }
 }
 

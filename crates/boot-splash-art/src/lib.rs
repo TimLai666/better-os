@@ -1,81 +1,54 @@
-//! The Better OS boot splash's images, made from their SVG sources, and
-//! preview frames drawn with plymouth two-step's own layout rules
-//! (`engineering/specs/boot-splash.md`).
+//! The Better OS boot splash's images, made from their sources, and preview
+//! frames drawn with plymouth two-step's own layout rules
+//! (`engineering/specs/boot-splash.md`, `design/boot-splash/`).
 //!
-//! Plymouth reads PNG files only, and the repository keeps the SVG sources:
-//! `packaging/boot-splash/art/*.svg` for the still images, and
-//! [`frame_svg`] for the 60 frames of the animation (a light passing over the
-//! mark and a progress ring under it), which are a formula rather than a
-//! drawing. `packaging/build-deb.sh` runs this crate's binary to write them
-//! into the package. The output depends on nothing but this source: no image
-//! has text, so no installed font is read, and the PNG encoder writes no time
-//! or metadata.
-//!
-//! The mark is drawn twice on purpose. `watermark.png` holds it at the top of
-//! a column as tall as the animation's frames, and the frames hold only what
-//! moves, with the mark's area clear except for the passing light. With both
-//! alignments at 0.5, two-step puts the watermark and the throbber at the same
-//! place (`view_load` and `view_start_progress_animation`), so the light falls
-//! on the mark; and when the throbber stops, or a password is asked for, the
-//! mark stays.
+//! There are three design directions ([`DIRECTIONS`], in [`directions`]);
+//! the package carries the one `packaging/boot-splash/directions/DEFAULT`
+//! names. Each is a theme file in `packaging/boot-splash/directions/` and a
+//! set of images made here: the shared stills are
+//! `packaging/boot-splash/art/*.svg`, and each direction's mark and its 60
+//! animation frames are a formula ([`directions::Direction::mark_body`]).
+//! `packaging/build-deb.sh` runs this crate's binary to write them into the
+//! package. The output depends on nothing but this source: no image has
+//! text (the wordmark is drawn as strokes), so no installed font is read,
+//! and the PNG encoder writes no time or metadata.
 //!
 //! The previews are this tool's composition, not plymouth's: they place the
-//! images where two-step 24.004.60 places them (each rule names its line in
-//! `src/plugins/splash/two-step/plugin.c`) and scale them as its pixel buffer
-//! does at a device scale of 2, but they draw no text.
+//! images where two-step 24.004.60 places them and scale them as its pixel
+//! buffer does at a device scale of 2, but they draw no text.
+
+pub mod directions;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use directions::{DIRECTIONS, Direction, Layout, Motion, Place};
 use resvg::tiny_skia::{
     self, Color, FilterQuality, IntSize, Paint, Pixmap, PixmapPaint, Rect, Transform,
 };
 use resvg::usvg;
-
-/// The theme file the package installs, the single source of every
-/// alignment and colour the previews use.
-pub const THEME_FILE: &str = include_str!("../../../packaging/boot-splash/better-os.plymouth");
 
 /// The theme's name: the directory under `/usr/share/plymouth/themes` and
 /// the `.plymouth` file's base name, which the initramfs hook requires to
 /// match (`/usr/share/initramfs-tools/hooks/plymouth`, `THEME_NAME`).
 pub const THEME_NAME: &str = "better-os";
 
-/// Frames in one turn of the ring. Two-step's throbber shows frame
+/// Frames in one loop. Two-step's throbber shows frame
 /// `n * (t mod 2 s) / 2 s` on a 30 Hz timer (`ply-throbber.c:53-58` and
 /// `animate_at_time`), so 60 frames give every tick its own frame.
-pub const RING_FRAMES: usize = 60;
+pub const FRAMES: usize = 60;
 /// The throbber's loop, fixed in plymouth (`THROBBER_DURATION`, 2.0 s).
-pub const RING_PERIOD_SECONDS: f64 = 2.0;
-/// The mark's side on screen, in logical pixels. `mark.svg` is drawn on a
-/// 112-unit grid and enlarged to this.
-pub const MARK_SIZE: u32 = 136;
-const MARK_GRID: f64 = 112.0;
-/// The tile in `mark.svg`, in its grid units; the light is clipped to it.
-/// A test holds this and the drawing together.
-pub const MARK_TILE: &str = r#"<rect x="8" y="8" width="96" height="96" rx="26""#;
-/// Between the mark's image and the ring's.
-const GAP: u32 = 64;
-/// The ring's square, in logical pixels.
-pub const RING_SIZE: u32 = 44;
-/// The column the watermark and every frame share: the mark on top, the ring
-/// at the bottom.
-pub const COLUMN_WIDTH: u32 = MARK_SIZE;
-pub const COLUMN_HEIGHT: u32 = MARK_SIZE + GAP + RING_SIZE;
-const RING_RADIUS: f64 = 15.0;
-const RING_STROKE: f64 = 3.0;
-/// The shortest the arc gets, in degrees, so it never vanishes.
-const RING_MIN_SWEEP: f64 = 10.0;
-/// How far the arc's ends travel beyond the steady turn in one loop.
-const RING_REACH: f64 = 270.0;
-/// The steady turn in one loop. With the reach it makes a whole number of
-/// turns (90 + 270 = 360), so the last frame leads into the first.
-const RING_TURN: f64 = 90.0;
+pub const LOOP_SECONDS: f64 = 2.0;
 
-/// The still images and where each comes from. Two-step looks every one of
-/// these names up in `ImageDir` (`plugin.c:1191-1217`, `ply-entry.c:87-92`,
-/// `ply-capslock-icon.c:65`); `watermark.png` is made from [`MARK_SVG`].
-pub const STILLS: [(&str, &str); 5] = [
+/// The wordmark "Better OS", drawn as strokes (no font ships).
+pub const WORDMARK_SVG: &str = include_str!("../../../packaging/boot-splash/art/wordmark.svg");
+
+/// The images every direction shares, and where each comes from. Two-step
+/// looks every one of these names up in `ImageDir` (`plugin.c:1191-1217`,
+/// `ply-entry.c:87-92`, `ply-capslock-icon.c:65`). There is no `box.png`:
+/// the password field stands on the background without a card
+/// (`view_show_prompt` places the padlock and the field without one).
+pub const STILLS: [(&str, &str); 4] = [
     (
         "lock.png",
         include_str!("../../../packaging/boot-splash/art/lock.svg"),
@@ -89,17 +62,10 @@ pub const STILLS: [(&str, &str); 5] = [
         include_str!("../../../packaging/boot-splash/art/bullet.svg"),
     ),
     (
-        "box.png",
-        include_str!("../../../packaging/boot-splash/art/box.svg"),
-    ),
-    (
         "capslock.png",
         include_str!("../../../packaging/boot-splash/art/capslock.svg"),
     ),
 ];
-
-/// The Better OS mark.
-pub const MARK_SVG: &str = include_str!("../../../packaging/boot-splash/art/mark.svg");
 
 /// Every splash mode two-step knows (`plugin.c:1345-1351`). Ubuntu 22.04's
 /// plymouth has all but `system-reset`, and ignores that group.
@@ -112,6 +78,22 @@ pub const MODES: [&str; 7] = [
     "firmware-upgrade",
     "system-reset",
 ];
+
+/// The name of the direction the package carries, in the one file
+/// `packaging/build-deb.sh` and this crate read.
+pub const DEFAULT_FILE: &str = include_str!("../../../packaging/boot-splash/directions/DEFAULT");
+
+/// The direction named `name`.
+pub fn direction(name: &str) -> Option<&'static Direction> {
+    DIRECTIONS.iter().find(|direction| direction.name == name)
+}
+
+/// The direction the package carries. A test holds `DEFAULT` to a known
+/// direction.
+pub fn default_direction() -> &'static Direction {
+    direction(DEFAULT_FILE.trim())
+        .expect("packaging/boot-splash/directions/DEFAULT names a direction")
+}
 
 #[derive(Debug)]
 pub enum ArtError {
@@ -220,13 +202,13 @@ impl Theme {
         })
     }
 
-    fn double(&self, key: &str, default: f64) -> f64 {
+    pub fn double(&self, key: &str, default: f64) -> f64 {
         self.value("two-step", key)
             .and_then(|value| value.parse().ok())
             .unwrap_or(default)
     }
 
-    fn long(&self, key: &str, default: i64) -> i64 {
+    pub fn long(&self, key: &str, default: i64) -> i64 {
         self.value("two-step", key)
             .and_then(|value| match value.strip_prefix("0x") {
                 Some(hex) => i64::from_str_radix(hex, 16).ok(),
@@ -242,141 +224,109 @@ impl Theme {
     }
 }
 
-/// The theme the package installs.
-pub fn theme() -> Result<Theme, ArtError> {
-    Theme::parse(THEME_FILE)
-}
-
-/// The part of the loop, from its start, in which the light crosses the
-/// mark; for the rest it rests.
-const LIGHT_SHARE: f64 = 0.6;
-/// The light's brightest, as white over the tile.
-const LIGHT_PEAK: f64 = 0.32;
-/// Half the light band's width along the tile's diagonal, in grid units.
-const LIGHT_HALF_WIDTH: f64 = 22.0;
-
-/// One frame of the animation as SVG, a column of [`COLUMN_WIDTH`] by
-/// [`COLUMN_HEIGHT`]: a band of light that crosses the mark's tile from its
-/// top left once a loop, and the progress ring under it. The ring's head
-/// runs ahead and its tail catches up while the whole turns slowly, as
-/// WinUI's indeterminate progress ring does; over one loop both ends travel
-/// exactly one turn, so frame 59 leads into frame 0, and the light is gone
-/// before the loop ends.
-pub fn frame_svg(frame: usize) -> String {
-    let t = (frame % RING_FRAMES) as f64 / RING_FRAMES as f64;
-    let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">"#,
-        w = COLUMN_WIDTH,
-        h = COLUMN_HEIGHT,
-    );
-    if let Some(position) = light_position(t) {
-        // Along the tile's diagonal, from (8, 8) to (104, 104).
-        let centre = 8.0 + position * 96.0;
-        let (start, end) = (centre - LIGHT_HALF_WIDTH, centre + LIGHT_HALF_WIDTH);
-        svg.push_str(&format!(
-            concat!(
-                r#"<g transform="scale({scale})">"#,
-                r#"<defs><linearGradient id="light" gradientUnits="userSpaceOnUse" x1="{s:.3}" y1="{s:.3}" x2="{e:.3}" y2="{e:.3}">"#,
-                r##"<stop offset="0" stop-color="#ffffff" stop-opacity="0"/>"##,
-                r##"<stop offset="0.5" stop-color="#ffffff" stop-opacity="{peak}"/>"##,
-                r##"<stop offset="1" stop-color="#ffffff" stop-opacity="0"/>"##,
-                "</linearGradient></defs>",
-                r#"{tile} fill="url(#light)"/>"#,
-                "</g>"
-            ),
-            scale = f64::from(MARK_SIZE) / MARK_GRID,
-            s = start,
-            e = end,
-            peak = LIGHT_PEAK,
-            tile = MARK_TILE,
-        ));
+impl Direction {
+    pub fn theme(&self) -> Result<Theme, ArtError> {
+        Theme::parse(self.theme_file)
     }
-    let (tail, head) = ring_ends(t);
-    let centre_x = f64::from(COLUMN_WIDTH) / 2.0;
-    let centre_y = f64::from(COLUMN_HEIGHT - RING_SIZE) + f64::from(RING_SIZE) / 2.0;
-    let point = |degrees: f64| {
-        let radians = degrees.to_radians();
-        (
-            centre_x + RING_RADIUS * radians.sin(),
-            centre_y - RING_RADIUS * radians.cos(),
-        )
-    };
-    let (x0, y0) = point(tail);
-    let (x1, y1) = point(head);
-    let large = if head - tail > 180.0 { 1 } else { 0 };
-    svg.push_str(&format!(
-        concat!(
-            r##"<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="{w}"/>"##,
-            r##"<path d="M{x0:.3} {y0:.3} A{r} {r} 0 {large} 1 {x1:.3} {y1:.3}" fill="none" stroke="#ffffff" stroke-width="{w}" stroke-linecap="round"/>"##,
-            "</svg>"
-        ),
-        cx = centre_x,
-        cy = centre_y,
-        r = RING_RADIUS,
-        w = RING_STROKE,
-        x0 = x0,
-        y0 = y0,
-        x1 = x1,
-        y1 = y1,
-        large = large,
-    ));
-    svg
-}
 
-/// Where the light's centre is along the tile's diagonal (0 the top-left
-/// corner, 1 the bottom-right) at `t` of the loop, or `None` while it rests.
-/// It starts and ends off the tile, so its arrival and its leaving show no
-/// edge.
-pub fn light_position(t: f64) -> Option<f64> {
-    if t >= LIGHT_SHARE {
-        return None;
+    /// The flat colour under the mark, as `#rrggbb`: the theme's background,
+    /// which must be one colour (a test holds it).
+    pub fn background(&self) -> Result<String, ArtError> {
+        let value = self.theme()?.long("BackgroundStartColor", 0);
+        Ok(format!("#{:06x}", value & 0xff_ffff))
     }
-    let reach = LIGHT_HALF_WIDTH / 96.0;
-    Some(-reach + (1.0 + 2.0 * reach) * ease(t / LIGHT_SHARE))
 }
 
-/// The watermark: the mark at the top of a clear column the size of a frame.
-pub fn watermark() -> Result<Pixmap, ArtError> {
-    let failed = |reason: String| ArtError::Svg {
-        name: "watermark.png".to_owned(),
-        reason,
-    };
-    let tree = usvg::Tree::from_str(MARK_SVG, &usvg::Options::default())
-        .map_err(|error| failed(error.to_string()))?;
-    let mut pixmap = Pixmap::new(COLUMN_WIDTH, COLUMN_HEIGHT)
-        .ok_or_else(|| failed("it has no area".to_owned()))?;
-    let scale = MARK_SIZE as f32 / tree.size().width();
-    resvg::render(
-        &tree,
-        Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
+/// `throbber-0001.png` and on: two-step loads every `throbber-*.png` in
+/// version order (`ply-throbber.c`, `scandir` with `versionsort`).
+pub fn frame_name(frame: usize) -> String {
+    format!("throbber-{:04}.png", frame + 1)
+}
+
+/// The moment of the loop frame `frame` shows, in `[0, 1)`.
+pub fn frame_time(frame: usize) -> f64 {
+    (frame % FRAMES) as f64 / FRAMES as f64
+}
+
+fn column_svg(direction: &Direction, body: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">{body}</svg>"#,
+        w = direction.layout.width,
+        h = direction.layout.height,
+    )
+}
+
+/// One frame of `direction`'s animation as SVG: the mark's box covered with
+/// the background colour, then the mark at that moment. Nothing else in the
+/// column is drawn, so messages and the wordmark show through.
+pub fn frame_svg(direction: &Direction, frame: usize) -> Result<String, ArtError> {
+    let mark = direction.layout.mark;
+    let cover = format!(
+        r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>"#,
+        x = mark.x,
+        y = mark.y,
+        w = mark.width,
+        h = mark.height,
+        fill = direction.background()?,
     );
+    Ok(column_svg(
+        direction,
+        &format!("{cover}{}", direction.mark_group(Some(frame_time(frame)))),
+    ))
+}
+
+fn parse_svg(name: &str, svg: &str) -> Result<usvg::Tree, ArtError> {
+    usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|error| ArtError::Svg {
+        name: name.to_owned(),
+        reason: error.to_string(),
+    })
+}
+
+fn blank(name: &str, width: u32, height: u32) -> Result<Pixmap, ArtError> {
+    Pixmap::new(width, height).ok_or_else(|| ArtError::Svg {
+        name: name.to_owned(),
+        reason: "it has no area".to_owned(),
+    })
+}
+
+fn render_svg(name: &str, svg: &str) -> Result<Pixmap, ArtError> {
+    let tree = parse_svg(name, svg)?;
+    let size = tree.size().to_int_size();
+    let mut pixmap = blank(name, size.width(), size.height())?;
+    resvg::render(&tree, Transform::identity(), &mut pixmap.as_mut());
     Ok(pixmap)
 }
 
-/// The arc's tail and head in degrees clockwise from twelve o'clock, at
-/// `t` in `[0, 1)` of the loop.
-pub fn ring_ends(t: f64) -> (f64, f64) {
-    let turn = RING_TURN * t;
-    let head = turn + RING_REACH * ease((2.0 * t).min(1.0)) + RING_MIN_SWEEP;
-    let tail = turn + RING_REACH * ease((2.0 * t - 1.0).max(0.0));
-    (tail, head)
+/// The watermark: the still mark and the wordmark in a clear column the size
+/// of every frame.
+pub fn watermark(direction: &Direction) -> Result<Pixmap, ArtError> {
+    let word = direction.layout.wordmark;
+    let grid = directions::WORDMARK_GRID;
+    let inner = WORDMARK_SVG
+        .split_once('>')
+        .and_then(|(_, rest)| rest.rsplit_once("</svg>"))
+        .map(|(inner, _)| inner)
+        .ok_or_else(|| ArtError::Svg {
+            name: "wordmark.svg".to_owned(),
+            reason: "it is not one <svg> element".to_owned(),
+        })?;
+    let body = format!(
+        r#"{mark}<g opacity="{opacity}" transform="translate({x} {y}) scale({sx} {sy})">{inner}</g>"#,
+        mark = direction.mark_group(None),
+        opacity = direction.layout.wordmark_opacity,
+        x = word.x,
+        y = word.y,
+        sx = word.width / grid.0,
+        sy = word.height / grid.1,
+    );
+    render_svg("watermark.png", &column_svg(direction, &body))
 }
 
-/// Smooth start and stop (a cubic ease in and out).
-fn ease(x: f64) -> f64 {
-    if x < 0.5 {
-        4.0 * x * x * x
-    } else {
-        1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
-    }
-}
-
-/// Every image the theme directory holds, in file name order.
-pub fn theme_images() -> Result<Vec<Image>, ArtError> {
+/// Every image `direction`'s theme directory holds, in file name order.
+pub fn theme_images(direction: &Direction) -> Result<Vec<Image>, ArtError> {
     let mut images = vec![Image {
         name: "watermark.png".to_owned(),
-        pixmap: watermark()?,
+        pixmap: watermark(direction)?,
     }];
     for (name, svg) in STILLS {
         images.push(Image {
@@ -384,34 +334,13 @@ pub fn theme_images() -> Result<Vec<Image>, ArtError> {
             pixmap: render_svg(name, svg)?,
         });
     }
-    for frame in 0..RING_FRAMES {
-        let name = ring_frame_name(frame);
-        let pixmap = render_svg(&name, &frame_svg(frame))?;
+    for frame in 0..FRAMES {
+        let name = frame_name(frame);
+        let pixmap = render_svg(&name, &frame_svg(direction, frame)?)?;
         images.push(Image { name, pixmap });
     }
     images.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(images)
-}
-
-/// `throbber-0001.png` and on: two-step loads every `throbber-*.png` in
-/// version order (`ply-throbber.c`, `scandir` with `versionsort`).
-pub fn ring_frame_name(frame: usize) -> String {
-    format!("throbber-{:04}.png", frame + 1)
-}
-
-fn render_svg(name: &str, svg: &str) -> Result<Pixmap, ArtError> {
-    let tree =
-        usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|error| ArtError::Svg {
-            name: name.to_owned(),
-            reason: error.to_string(),
-        })?;
-    let size = tree.size().to_int_size();
-    let mut pixmap = Pixmap::new(size.width(), size.height()).ok_or_else(|| ArtError::Svg {
-        name: name.to_owned(),
-        reason: "it has no area".to_owned(),
-    })?;
-    resvg::render(&tree, Transform::identity(), &mut pixmap.as_mut());
-    Ok(pixmap)
 }
 
 /// Straight (not premultiplied) RGBA, as PNG and plymouth's loader want it.
@@ -445,181 +374,6 @@ pub fn encode_png(name: &str, pixmap: &Pixmap) -> Result<Vec<u8>, ArtError> {
     }
     Ok(bytes)
 }
-
-/// What a preview frame shows.
-#[derive(Clone, Copy, Debug)]
-pub enum Scene {
-    /// Booting, shutting down, or rebooting: the mark and the ring at
-    /// `frame`.
-    Ring { frame: usize },
-    /// The disk password prompt with `bullets` characters typed.
-    Password { bullets: usize },
-    /// An update, upgrade, or reset at `fraction` done: the mark and the bar.
-    Progress { fraction: f64 },
-}
-
-/// A screen of `width` by `height` logical pixels at device scale `scale`.
-#[derive(Clone, Copy, Debug)]
-pub struct Screen {
-    pub width: u32,
-    pub height: u32,
-    pub scale: u32,
-}
-
-/// The splash as two-step would lay it out on `screen`, without the text.
-pub fn compose(scene: Scene, screen: Screen, images: &[Image]) -> Result<Pixmap, ArtError> {
-    let theme = theme()?;
-    let find = |name: &str| {
-        images
-            .iter()
-            .find(|image| image.name == name)
-            .map(|image| &image.pixmap)
-            .ok_or_else(|| ArtError::Theme(format!("no image named {name}")))
-    };
-    let (w, h) = (f64::from(screen.width), f64::from(screen.height));
-    let mut canvas = Pixmap::new(screen.width * screen.scale, screen.height * screen.scale)
-        .ok_or_else(|| ArtError::Theme("the screen has no area".to_owned()))?;
-    let background = theme.long("BackgroundStartColor", 0) as u32;
-    canvas.fill(Color::from_rgba8(
-        (background >> 16) as u8,
-        (background >> 8) as u8,
-        background as u8,
-        255,
-    ));
-
-    // The watermark: `view_load`, `plugin.c:688-693`.
-    let mark = find("watermark.png")?;
-    let (ha, va) = (
-        theme.double("WatermarkHorizontalAlignment", 1.0),
-        theme.double("WatermarkVerticalAlignment", 0.5),
-    );
-    let mark_x = (w * ha - f64::from(mark.width()) * ha) as i64;
-    let mark_y = (h * va - f64::from(mark.height()) * va) as i64;
-    place(&mut canvas, mark, mark_x, mark_y, screen.scale);
-
-    match scene {
-        Scene::Ring { frame } => {
-            // The throbber: `view_start_progress_animation`, `plugin.c:951-958`.
-            let ring = find(&ring_frame_name(frame % RING_FRAMES))?;
-            let x = (theme.double("HorizontalAlignment", 0.5) * w - f64::from(ring.width()) / 2.0)
-                as i64;
-            let y = (theme.double("VerticalAlignment", 0.5) * h - f64::from(ring.height()) / 2.0)
-                as i64;
-            place(&mut canvas, ring, x, y, screen.scale);
-        }
-        Scene::Password { bullets } => {
-            // The dialog: `view_show_prompt`, with a box image.
-            let (box_image, lock, entry, bullet) = (
-                find("box.png")?,
-                find("lock.png")?,
-                find("entry.png")?,
-                find("bullet.png")?,
-            );
-            let dha = theme.double("DialogHorizontalAlignment", 0.5);
-            let dva = theme.double("DialogVerticalAlignment", 0.5);
-            let box_x = ((w - f64::from(box_image.width())) * dha) as i64;
-            let box_y = ((h - f64::from(box_image.height())) * dva) as i64;
-            place(&mut canvas, box_image, box_x, box_y, screen.scale);
-            let lock_x = box_x as f64
-                + (f64::from(box_image.width()) - f64::from(lock.width() + entry.width())) / 2.0;
-            let lock_y =
-                box_y as f64 + (f64::from(box_image.height()) - f64::from(lock.height())) / 2.0;
-            place(
-                &mut canvas,
-                lock,
-                lock_x as i64,
-                lock_y as i64,
-                screen.scale,
-            );
-            let entry_x = lock_x as i64 + i64::from(lock.width());
-            let entry_y = (box_y as f64
-                + (f64::from(box_image.height()) - f64::from(entry.height())) / 2.0)
-                as i64;
-            place(&mut canvas, entry, entry_x, entry_y, screen.scale);
-            // Bullets: `ply_entry_draw_area`.
-            for index in 0..bullets {
-                let x = entry_x as f64
-                    + index as f64 * f64::from(bullet.width())
-                    + f64::from(bullet.width()) / 2.0;
-                let y = entry_y as f64 + f64::from(entry.height()) / 2.0
-                    - f64::from(bullet.height()) / 2.0;
-                place(&mut canvas, bullet, x as i64, y as i64, screen.scale);
-            }
-        }
-        Scene::Progress { fraction } => {
-            // The bar: `view_start_progress_animation`, `plugin.c:940-948`.
-            let bar_w = theme.long("ProgressBarWidth", 400) as f64;
-            let bar_h = theme.long("ProgressBarHeight", 5) as f64;
-            let x = theme.double("ProgressBarHorizontalAlignment", 0.5) * (w - bar_w);
-            let y = theme.double("ProgressBarVerticalAlignment", 0.5) * (h - bar_h);
-            let track = theme.long("ProgressBarBackgroundColor", 0xffffff) as u32;
-            let fill = theme.long("ProgressBarForegroundColor", 0) as u32;
-            rectangle(&mut canvas, x, y, bar_w, bar_h, track, screen.scale);
-            rectangle(
-                &mut canvas,
-                x,
-                y,
-                bar_w * fraction.clamp(0.0, 1.0),
-                bar_h,
-                fill,
-                screen.scale,
-            );
-        }
-    }
-    Ok(canvas)
-}
-
-/// Draws a scale-1 image at logical `(x, y)`. At scale 2 it is enlarged with
-/// bilinear filtering, as plymouth's pixel buffer interpolates an image whose
-/// device scale is 1 onto a scale-2 display
-/// (`ply_pixel_buffer_fill_with_argb32_data_at_opacity_with_clip_and_scale`).
-fn place(canvas: &mut Pixmap, image: &Pixmap, x: i64, y: i64, scale: u32) {
-    let scale = scale as f32;
-    let quality = if scale == 1.0 {
-        FilterQuality::Nearest
-    } else {
-        FilterQuality::Bilinear
-    };
-    canvas.draw_pixmap(
-        0,
-        0,
-        image.as_ref(),
-        &PixmapPaint {
-            quality,
-            ..PixmapPaint::default()
-        },
-        Transform::from_row(scale, 0.0, 0.0, scale, x as f32 * scale, y as f32 * scale),
-        None,
-    );
-}
-
-fn rectangle(canvas: &mut Pixmap, x: f64, y: f64, width: f64, height: f64, rgb: u32, scale: u32) {
-    let scale = f64::from(scale);
-    let Some(rect) = Rect::from_xywh(
-        (x * scale) as f32,
-        (y * scale) as f32,
-        (width * scale) as f32,
-        (height * scale) as f32,
-    ) else {
-        return;
-    };
-    let mut paint = Paint::default();
-    paint.set_color_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
-    canvas.fill_rect(rect, &paint, Transform::identity(), None);
-}
-
-/// Cuts a centred `width` by `height` (device pixels) region out of `frame`.
-pub fn crop_centre(frame: &Pixmap, width: u32, height: u32, centre_y: u32) -> Option<Pixmap> {
-    let x = frame.width().saturating_sub(width) / 2;
-    let y = centre_y.saturating_sub(height / 2);
-    frame.clone_rect(tiny_skia::IntRect::from_xywh(
-        x as i32, y as i32, width, height,
-    )?)
-}
-
-/// Plymouth's 30 Hz in a GIF's hundredths of a second: 3, 3, 4, which
-/// average 1/30 s.
-pub const THIRTY_HZ: [u16; 3] = [3, 3, 4];
 
 /// Reads a PNG (RGB or RGBA, eight bits) into a pixmap: for frames captured
 /// from a real plymouthd.
@@ -662,6 +416,218 @@ pub fn decode_png(name: &str, bytes: &[u8]) -> Result<Pixmap, ArtError> {
     Ok(pixmap)
 }
 
+/// What a preview frame shows.
+#[derive(Clone, Copy, Debug)]
+pub enum Scene {
+    /// Booting, shutting down, or restarting, at animation frame `frame`.
+    Animation { frame: usize },
+    /// The disk password prompt with `bullets` characters typed.
+    Password { bullets: usize },
+    /// An update, upgrade, or reset at `fraction` done.
+    Progress { fraction: f64 },
+}
+
+/// A screen of `width` by `height` logical pixels at device scale `scale`.
+#[derive(Clone, Copy, Debug)]
+pub struct Screen {
+    pub width: u32,
+    pub height: u32,
+    pub scale: u32,
+}
+
+fn rgb(value: i64) -> (u8, u8, u8) {
+    let value = value as u32;
+    ((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+/// The splash of `direction` as two-step would lay it out on `screen`,
+/// without the text.
+pub fn compose(
+    direction: &Direction,
+    scene: Scene,
+    screen: Screen,
+    images: &[Image],
+) -> Result<Pixmap, ArtError> {
+    let theme = direction.theme()?;
+    let find = |name: &str| {
+        images
+            .iter()
+            .find(|image| image.name == name)
+            .map(|image| &image.pixmap)
+            .ok_or_else(|| ArtError::Theme(format!("no image named {name}")))
+    };
+    let (w, h) = (f64::from(screen.width), f64::from(screen.height));
+    let mut canvas = Pixmap::new(screen.width * screen.scale, screen.height * screen.scale)
+        .ok_or_else(|| ArtError::Theme("the screen has no area".to_owned()))?;
+    // The background: the theme's two colours top to bottom, then
+    // background.png scaled to the screen over them (`view_load`).
+    let (top, bottom) = (
+        rgb(theme.long("BackgroundStartColor", 0)),
+        rgb(theme.long("BackgroundEndColor", 0)),
+    );
+    let rows = canvas.height();
+    for row in 0..rows {
+        let f = f64::from(row) / f64::from(rows.max(1));
+        let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * f) as u8;
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(
+            mix(top.0, bottom.0),
+            mix(top.1, bottom.1),
+            mix(top.2, bottom.2),
+            255,
+        );
+        if let Some(rect) = Rect::from_xywh(0.0, row as f32, canvas.width() as f32, 1.0) {
+            canvas.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+    }
+    if let Ok(background) = find("background.png") {
+        canvas.draw_pixmap(
+            0,
+            0,
+            background.as_ref(),
+            &PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            },
+            Transform::from_scale(
+                canvas.width() as f32 / background.width() as f32,
+                canvas.height() as f32 / background.height() as f32,
+            ),
+            None,
+        );
+    }
+
+    // The watermark (`plugin.c:688-693`).
+    let mark = find("watermark.png")?;
+    let (ha, va) = (
+        theme.double("WatermarkHorizontalAlignment", 1.0),
+        theme.double("WatermarkVerticalAlignment", 0.5),
+    );
+    let mark_x = (w * ha - f64::from(mark.width()) * ha) as i64;
+    let mark_y = (h * va - f64::from(mark.height()) * va) as i64;
+    place(&mut canvas, mark, mark_x, mark_y, screen.scale);
+
+    match scene {
+        Scene::Animation { frame } => {
+            // The throbber (`plugin.c:951-958`).
+            let image = find(&frame_name(frame % FRAMES))?;
+            let x = (theme.double("HorizontalAlignment", 0.5) * w - f64::from(image.width()) / 2.0)
+                as i64;
+            let y = (theme.double("VerticalAlignment", 0.5) * h - f64::from(image.height()) / 2.0)
+                as i64;
+            place(&mut canvas, image, x, y, screen.scale);
+        }
+        Scene::Password { bullets } => {
+            // The dialog without a box image (`view_show_prompt`): the
+            // padlock and the field side by side, as one area.
+            let (lock, entry, bullet) =
+                (find("lock.png")?, find("entry.png")?, find("bullet.png")?);
+            let dha = theme.double("DialogHorizontalAlignment", 0.5);
+            let dva = theme.double("DialogVerticalAlignment", 0.5);
+            let dialog_w = f64::from(lock.width() + entry.width());
+            let dialog_h = f64::from(lock.height().max(entry.height()));
+            let dialog_x = ((w - dialog_w) * dha) as i64;
+            let dialog_y = ((h - dialog_h) * dva) as i64;
+            let lock_y = dialog_y as f64 + (dialog_h - f64::from(lock.height())) / 2.0;
+            place(&mut canvas, lock, dialog_x, lock_y as i64, screen.scale);
+            let entry_x = dialog_x + i64::from(lock.width());
+            let entry_y = (dialog_y as f64 + (dialog_h - f64::from(entry.height())) / 2.0) as i64;
+            place(&mut canvas, entry, entry_x, entry_y, screen.scale);
+            // Bullets (`ply_entry_draw_area`).
+            for index in 0..bullets {
+                let x = entry_x as f64
+                    + index as f64 * f64::from(bullet.width())
+                    + f64::from(bullet.width()) / 2.0;
+                let y = entry_y as f64 + f64::from(entry.height()) / 2.0
+                    - f64::from(bullet.height()) / 2.0;
+                place(&mut canvas, bullet, x as i64, y as i64, screen.scale);
+            }
+        }
+        Scene::Progress { fraction } => {
+            // The bar (`plugin.c:940-948`).
+            let bar_w = theme.long("ProgressBarWidth", 400) as f64;
+            let bar_h = theme.long("ProgressBarHeight", 5) as f64;
+            let x = theme.double("ProgressBarHorizontalAlignment", 0.5) * (w - bar_w);
+            let y = theme.double("ProgressBarVerticalAlignment", 0.5) * (h - bar_h);
+            let track = theme.long("ProgressBarBackgroundColor", 0xffffff);
+            let fill = theme.long("ProgressBarForegroundColor", 0);
+            rectangle(&mut canvas, x, y, bar_w, bar_h, track, screen.scale);
+            rectangle(
+                &mut canvas,
+                x,
+                y,
+                bar_w * fraction.clamp(0.0, 1.0),
+                bar_h,
+                fill,
+                screen.scale,
+            );
+        }
+    }
+    Ok(canvas)
+}
+
+/// Draws a scale-1 image at logical `(x, y)`. At scale 2 it is enlarged with
+/// bilinear filtering, as plymouth's pixel buffer interpolates an image whose
+/// device scale is 1 onto a scale-2 display
+/// (`ply_pixel_buffer_fill_with_argb32_data_at_opacity_with_clip_and_scale`).
+fn place(canvas: &mut Pixmap, image: &Pixmap, x: i64, y: i64, scale: u32) {
+    let scale = scale as f32;
+    let quality = if scale == 1.0 {
+        FilterQuality::Nearest
+    } else {
+        FilterQuality::Bilinear
+    };
+    canvas.draw_pixmap(
+        0,
+        0,
+        image.as_ref(),
+        &PixmapPaint {
+            quality,
+            ..PixmapPaint::default()
+        },
+        Transform::from_row(scale, 0.0, 0.0, scale, x as f32 * scale, y as f32 * scale),
+        None,
+    );
+}
+
+fn rectangle(
+    canvas: &mut Pixmap,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    colour: i64,
+    scale: u32,
+) {
+    let scale = f64::from(scale);
+    let Some(rect) = Rect::from_xywh(
+        (x * scale) as f32,
+        (y * scale) as f32,
+        (width * scale) as f32,
+        (height * scale) as f32,
+    ) else {
+        return;
+    };
+    let (r, g, b) = rgb(colour);
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(r, g, b, 255);
+    canvas.fill_rect(rect, &paint, Transform::identity(), None);
+}
+
+/// Cuts a `width` by `height` (device pixels) region centred across and on
+/// `centre_y` out of `frame`.
+pub fn crop_centre(frame: &Pixmap, width: u32, height: u32, centre_y: u32) -> Option<Pixmap> {
+    let x = frame.width().saturating_sub(width) / 2;
+    let y = centre_y.saturating_sub(height / 2);
+    frame.clone_rect(tiny_skia::IntRect::from_xywh(
+        x as i32, y as i32, width, height,
+    )?)
+}
+
+/// Plymouth's 30 Hz in a GIF's hundredths of a second: 3, 3, 4, which
+/// average 1/30 s.
+pub const THIRTY_HZ: [u16; 3] = [3, 3, 4];
+
 /// An animated GIF of `frames`, looping for ever, each shown for the next of
 /// `delays` hundredths of a second in turn.
 pub fn encode_gif(frames: &[Pixmap], delays: &[u16]) -> Result<Vec<u8>, ArtError> {
@@ -698,7 +664,7 @@ pub fn encode_gif(frames: &[Pixmap], delays: &[u16]) -> Result<Vec<u8>, ArtError
     Ok(bytes)
 }
 
-/// Frames laid side by side, `columns` to a row, on the background colour.
+/// Pictures laid side by side, `columns` to a row, on black.
 pub fn strip(frames: &[Pixmap], columns: usize) -> Option<Pixmap> {
     let first = frames.first()?;
     let (cell_w, cell_h) = (first.width(), first.height());
@@ -721,10 +687,19 @@ pub fn strip(frames: &[Pixmap], columns: usize) -> Option<Pixmap> {
     Some(sheet)
 }
 
-/// The ring's two ends at frame `frame`, for tests and the spec.
-pub fn ring_ends_at(frame: usize) -> (f64, f64) {
-    ring_ends((frame % RING_FRAMES) as f64 / RING_FRAMES as f64)
+/// Renders any SVG at `scale` (a design aid: `better-boot-splash-art svg`).
+pub fn render_scaled(svg: &str, scale: f32) -> Result<Pixmap, ArtError> {
+    let tree = parse_svg("svg", svg)?;
+    let size = tree.size();
+    let mut pixmap = blank(
+        "svg",
+        (size.width() * scale).ceil() as u32,
+        (size.height() * scale).ceil() as u32,
+    )?;
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap)
 }
-
-/// Degrees in a turn, for callers comparing angles.
-pub const TURN: f64 = 360.0;

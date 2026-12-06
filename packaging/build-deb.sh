@@ -1251,26 +1251,25 @@ make_package better-storage \
     'Direct removal for external drives, with an honest ready-to-unplug state.'
 
 # The Better OS boot splash (ADR 0048, engineering/specs/boot-splash.md): a
-# plymouth two-step theme, data only. Its images are made here from their SVG
-# sources by better-boot-splash-art, which the cargo build above compiled, so
-# the repository holds no generated PNG. Its postinst makes it the
-# default.plymouth alternative and rebuilds the initramfs of every kernel; its
-# prerm undoes both. plymouth-label draws the theme's text (messages, the
-# password prompt, the update titles); initramfs-tools is what carries the
-# theme to the next boot.
+# plymouth two-step theme, data only. better-boot-splash-art, which the cargo
+# build above compiled, writes the theme file and the images of the direction
+# packaging/boot-splash/directions/DEFAULT names, so the repository holds no
+# generated PNG. Its postinst makes it the default.plymouth alternative and
+# rebuilds the initramfs of every kernel; its prerm undoes both.
+# plymouth-label draws the theme's text (messages, the password prompt, the
+# update titles); initramfs-tools is what carries the theme to the next boot.
 BOOT_SPLASH_THEME_DIR="usr/share/plymouth/themes/better-os"
-BOOT_SPLASH_IMAGES="$WORK_DIR/boot-splash-images"
-"$BUILD_DIR/better-boot-splash-art" theme "$BOOT_SPLASH_IMAGES"
+BOOT_SPLASH_FILES="$WORK_DIR/boot-splash-theme"
+"$BUILD_DIR/better-boot-splash-art" theme "$BOOT_SPLASH_FILES"
 PACKAGE_DATA_ONLY=1
 PACKAGE_DATA=(
-    "packaging/boot-splash/better-os.plymouth:$BOOT_SPLASH_THEME_DIR/better-os.plymouth"
     "packaging/boot-splash/better-os.grub:$BOOT_SPLASH_THEME_DIR/better-os.grub"
 )
-for image in "$BOOT_SPLASH_IMAGES"/*.png; do
-    PACKAGE_GENERATED+=("$image:$BOOT_SPLASH_THEME_DIR/${image##*/}")
+for generated in "$BOOT_SPLASH_FILES"/*; do
+    PACKAGE_GENERATED+=("$generated:$BOOT_SPLASH_THEME_DIR/${generated##*/}")
 done
 PACKAGE_DEPENDS=("plymouth" "plymouth-label" "initramfs-tools")
 PACKAGE_BOOT_SPLASH=1
 make_package better-boot-splash \
     'Better OS boot splash' \
-    'The Better OS mark and a calm progress ring while the machine starts and stops, with no end animation to wait for.'
+    'The Better OS mark, drawn while the machine starts and stops, with no end animation to wait for.'

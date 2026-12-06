@@ -75,9 +75,9 @@ package, no release publishes it, so its checksums are placeholders. It is a
 takes over rather than a theme, because the theme it outranks differs between
 Zorin OS and Ubuntu (ADR 0048). Its icon is `generic`, as the closed set has
 no splash mark, and its `restart` is `reboot`: the splash is read from the
-initramfs. Like Better Git it has no user unit, extension, or on-disable
-program, but a splash shows without anyone opening it, so Better Manager's
-Disable leaves it showing; ADR 0048 leaves that to the owner.
+initramfs. It is the one manifest that declares `remove_to_turn_off: true`
+(below): a splash shows without anyone opening it, and making it stop needs
+root, so it is installed or removed, never disabled.
 
 `better-files.yaml` is the first shipped manifest to declare
 `default_integrations`, so it is also the worked example of what the group is
@@ -98,6 +98,12 @@ A manifest may also declare its own presentation and interruption metadata:
   presentation layer at an arbitrary asset. It defaults to `generic`.
 - `restart` — one of `none`, `application`, `logout`, or `reboot`. A manifest
   that omits it is reported as undeclared; the manager never infers a scope.
+- `remove_to_turn_off` — `true` for a component that is either installed or
+  removed: turning it off would need root that only its package's own
+  scripts have (the boot splash, ADR 0048). `manager-core` refuses Disable
+  for it and Better Manager shows Remove and the reason instead. It defaults
+  to `false`; a manager from before the field ignores it, as it ignores every
+  unknown top-level key.
 An artifact may also declare `download_size_bytes` and `required_disk_bytes`.
 Both sizes must be positive when present. The manager can only preflight disk
 space when the catalog declares the required size and the platform profile

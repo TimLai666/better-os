@@ -84,6 +84,7 @@ pub(crate) fn first_party_glyph(id: &str) -> Option<Picture> {
         "better-awake" => Some(Picture::KeepAwake),
         "better-git" => Some(Picture::Branch),
         "better-storage" => Some(Picture::Drive),
+        "better-boot-splash" => Some(Picture::Computer),
         _ => None,
     }
 }

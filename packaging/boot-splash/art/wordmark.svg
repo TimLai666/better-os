@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 208 36" width="208" height="36">
+  <!-- "Better OS", drawn as strokes so no font ships with the splash.
+       Original letterforms for this project, GPL-3.0-or-later: a geometric
+       monoline grotesk on a 32-unit cap height, a 208 by 36 grid
+       (x-height 22), 3.5-unit strokes
+       with square-cut ends, circles for the round letters. -->
+  <g fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="miter" transform="translate(2 2)">
+    <!-- B -->
+    <path d="M2 0 V32 H11.5 A8.25 8.25 0 0 0 11.5 15.5 H2 M2 15.5 H10 A7.75 7.75 0 0 0 10 0 H2"/>
+    <!-- e -->
+    <path d="M27 21 H47 A10 10 0 1 0 44.1 28.1"/>
+    <!-- t -->
+    <path d="M56 3 V26 A6 6 0 0 0 62 32 H64 M51 10 H63"/>
+    <!-- t -->
+    <path d="M73 3 V26 A6 6 0 0 0 79 32 H81 M68 10 H80"/>
+    <!-- e -->
+    <path d="M87 21 H107 A10 10 0 1 0 104.1 28.1"/>
+    <!-- r -->
+    <path d="M115 32 V10 M115 19 A9 9 0 0 1 124 10 H126"/>
+    <!-- O -->
+    <circle cx="160" cy="16" r="16"/>
+    <!-- S -->
+    <path d="M197.5 5 A8.75 8 0 1 0 188.75 16 A8.75 8 0 1 1 180 27"/>
+  </g>
+</svg>

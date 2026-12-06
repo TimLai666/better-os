@@ -257,6 +257,8 @@ pub(crate) struct ComponentInfo {
     pub(crate) restore_available: bool,
     pub(crate) kind: ComponentKind,
     pub(crate) replaces: Vec<String>,
+    /// Installed or removed, never turned off (`remove_to_turn_off`).
+    pub(crate) remove_to_turn_off: bool,
     pub(crate) enhances: Vec<String>,
     pub(crate) paths: Vec<String>,
     pub(crate) release_notes: Vec<String>,
@@ -320,6 +322,7 @@ impl ComponentInfo {
                 .is_some(),
             kind: manifest.component_type.clone().into(),
             replaces: manifest.replaces.clone(),
+            remove_to_turn_off: manifest.remove_to_turn_off,
             enhances: manifest.enhances.clone(),
             paths: manifest.paths.clone(),
             release_notes: manifest.release_notes.clone(),

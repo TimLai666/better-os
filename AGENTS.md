@@ -1043,17 +1043,22 @@ GUI or dependency compiles when the relevant command was not executed.
   yet.
 - The Better OS boot splash (`better-boot-splash`, ticket 325, ADR 0048,
   `engineering/specs/boot-splash.md`) is a plymouth two-step theme and must
-  never wait for an end animation: every mode of
-  `packaging/boot-splash/better-os.plymouth` says `UseEndAnimation=false`,
+  never wait for an end animation: every mode of every theme in
+  `packaging/boot-splash/directions/` says `UseEndAnimation=false`,
   because two-step defaults a mode that leaves it out to true and ticket 139's
   hung `plymouth deactivate` is that wait. No `script`-module theme (it is
-  code). Its PNGs are made at package build by `crates/boot-splash-art` from
-  `packaging/boot-splash/art`; never check a generated PNG in. A maintainer
+  code). The package carries the direction `directions/DEFAULT` names; its
+  marks and frames are formulas in `crates/boot-splash-art`, its stills SVG
+  in `packaging/boot-splash/art`, and the PNGs are made at package build;
+  never check a generated PNG in. A frame covers the mark with the
+  background colour and redraws it, so every theme's background is one flat
+  colour (start equal to end) with no background image. A maintainer
   script that rebuilds the initramfs runs it in a transient system unit when
   systemd runs (`packaging/maintainer/boot-splash.sh`): inside
   `better-manager-daemon.service`, `ProtectKernelModules=yes` hides
   `/usr/lib/modules` and mkinitramfs would build an initramfs without drivers.
-  Better Manager's Disable does not stop the splash (it needs root; ADR 0048
-  leaves it to the owner). The container check
+  It is installed or removed, never disabled: its manifest says
+  `remove_to_turn_off: true`, `manager-core` refuses Disable, and its page
+  in Better Manager says why (turning it off needs root). The container check
   (`packaging/boot-splash/container/run.sh`) runs only in CI, and nobody
   has watched it boot on the owner's machine.

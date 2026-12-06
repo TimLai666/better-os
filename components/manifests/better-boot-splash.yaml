@@ -7,10 +7,14 @@ display_name: Better OS Boot Splash
 # outranks differs between Zorin OS and Ubuntu; the spec lists them.
 component_type: replacement
 version: 0.2.17
-summary: The Better OS mark and a calm progress ring while the machine starts and shuts down.
+summary: The Better OS mark, drawn as the machine starts, restarts, and shuts down.
 # The icon set is closed and has no splash mark; generic is the value a
 # component without a dedicated icon takes.
 icon: generic
+# Installed or removed, never disabled: making it stop showing needs root,
+# which only the package's own scripts have (ADR 0048). Better Manager
+# offers Remove and says why there is no Disable.
+remove_to_turn_off: true
 replaces:
   - default.plymouth
 # The splash is read from the initramfs, so it shows at the next boot.

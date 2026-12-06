@@ -1,47 +1,48 @@
 [Plymouth Theme]
 Name=Better OS
-Description=The Better OS boot splash: the Better OS mark and a progress ring on black, with no end animation in any mode (engineering/specs/boot-splash.md).
+Description=The Better OS boot splash, direction Trace: a monogram B that draws itself in one line, the wordmark under it, near-black, and no end animation in any mode (engineering/specs/boot-splash.md).
 ModuleName=two-step
 
 # Every value below is read by plymouth's two-step plugin (24.004.60 on
 # Ubuntu 24.04, 0.9.5+git20211018 on 22.04); engineering/specs/boot-splash.md
 # names the source line each one comes from. The images in ImageDir are made
-# by `better-boot-splash-art theme` from packaging/boot-splash/art at package
-# build time.
+# by `better-boot-splash-art theme` at package build time.
 [two-step]
 Font=Sans 11
 TitleFont=Sans Bold 20
 ImageDir=/usr/share/plymouth/themes/better-os
-# The mark (watermark.png), drawn in every state, the password prompt
-# included, and the animation (throbber-NNNN.png): one column each, placed
-# at the same spot so the light in the frames falls on the mark.
+# The still mark and wordmark (watermark.png), drawn in every state, and the
+# animation (throbber-NNNN.png): one column each, placed at the same pixel so
+# each frame covers the mark with the background and draws it again.
 WatermarkHorizontalAlignment=.5
 WatermarkVerticalAlignment=.5
 HorizontalAlignment=.5
 VerticalAlignment=.5
 MessageBelowAnimation=true
-# The password card, below the line where boot messages are written (two-step
-# has no way to take a message down, so the card must not sit under one).
+# The password field, below the line where boot messages are written (two-step
+# has no way to take a message down, so the field must not sit under one).
 DialogHorizontalAlignment=.5
-DialogVerticalAlignment=.74
-# Updates, upgrades and resets: a title under the mark and a bar.
+DialogVerticalAlignment=.73
+# Updates, upgrades and resets: a title under the wordmark and a bar.
 TitleHorizontalAlignment=.5
-TitleVerticalAlignment=.6
+TitleVerticalAlignment=.7
 ProgressBarHorizontalAlignment=.5
-ProgressBarVerticalAlignment=.72
-ProgressBarWidth=280
-ProgressBarHeight=4
-ProgressBarBackgroundColor=0x333333
-ProgressBarForegroundColor=0x60cdff
+ProgressBarVerticalAlignment=.8
+ProgressBarWidth=240
+ProgressBarHeight=3
+ProgressBarBackgroundColor=0x262628
+ProgressBarForegroundColor=0xffffff
 Transition=none
 TransitionDuration=0.0
-BackgroundStartColor=0x000000
-BackgroundEndColor=0x000000
+# One flat near-black (start and end equal, so plymouth paints it without
+# dithering and a frame can cover the mark with the same colour).
+BackgroundStartColor=0x0a0a0b
+BackgroundEndColor=0x0a0a0b
 DialogClearsFirmwareBackground=true
 
 # UseEndAnimation=false in every mode, written out because two-step defaults
 # it to true in any mode that leaves it out. With it off, `plymouth
-# deactivate` and `plymouth quit` stop the ring at once and wait for no
+# deactivate` and `plymouth quit` stop the animation at once and wait for no
 # animation (ticket 139). UseFirmwareBackground=false: the firmware's logo is
 # never drawn behind the mark.
 [boot-up]

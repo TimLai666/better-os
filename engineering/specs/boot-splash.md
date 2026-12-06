@@ -2,24 +2,32 @@
 
 What `better-boot-splash` promises, what it leaves out, and how to tell it is
 done. Why it is its own component and how it is switched on is
-[ADR 0048](/engineering/decisions/0048-better-os-boot-splash.md); the work is
-ticket 325. Ticket 139 is why it must never wait for an end animation.
+[ADR 0048](/engineering/decisions/0048-better-os-boot-splash.md); the
+design direction, the reference it was drawn from, and the three directions
+the owner chooses between are in
+[`design/boot-splash/decisions.md`](/design/boot-splash/decisions.md); the
+work is ticket 325. Ticket 139 is why it must never wait for an end
+animation.
 
 ## What the person sees
 
-On black, the Better OS mark: a 136-pixel tile in DESIGN.md's two accent
-blues (`#60cdff`, the dark appearance's accent, to `#005fb8`, the light
-one's), lit from the top left, holding two rising chevrons. Under it, a white
-progress ring like WinUI's indeterminate ProgressRing: the arc's head runs
-ahead and its tail catches up while the whole turns a quarter, once every two
-seconds. In the first 1.2 seconds of each loop a soft band of light crosses
-the tile from its top-left corner and leaves; then it rests.
+One flat mark in white (and at most one accent, DESIGN.md's `#60cdff`) on
+one flat near-black, with a great deal of empty screen, and the wordmark
+"Better OS" drawn as strokes. The motion is the mark itself, once every two
+seconds. There are three directions; the package carries the one
+`packaging/boot-splash/directions/DEFAULT` names, **Trace**:
 
-| Moment | What is drawn |
+| Direction | Mark | Motion | Background |
+| --- | --- | --- | --- |
+| **Trace** (the package's) | a monogram B drawn as one white line, 128 px, the wordmark small under it | the line draws itself from the foot of the stem around both bowls (1.1 s, settling), holds (0.5 s), and fades to a faint trace (0.4 s) | `#0a0a0b` |
+| Steps | a two-step staircase in one white line with an accent dot resting on the top tread | the dot fades in on the lowest tread, climbs in two eased hops, rests on top, fades | `#0b0e14` |
+| Pulse | five white dots in a rising chevron beside the wordmark | a wave of light climbs from the outer dots to the apex, then rests | `#000000` |
+
+| Moment | What is drawn (every direction) |
 | --- | --- |
-| Booting, shutting down, restarting | the mark, the light, the ring; a boot message, if any, centred under the ring |
-| Disk password | the mark; under it a card (`#2b2b2b`, 8 px corners) with a padlock and a light field with the accent edge of a focused field, dots for what is typed, Caps Lock under it when on, the prompt under the card |
-| Updates, system upgrade, firmware upgrade, reset | the mark; "Installing Updates..." (or the mode's title) and "Do not turn off your computer" under it; a 280 by 4 px bar in the dark accent on `#333333`, with "N% complete" |
+| Booting, shutting down, restarting | the mark moving, the wordmark; a boot message, if any, centred under them |
+| Disk password | the still mark and wordmark; lower, a padlock and a quiet outlined field (no card), white dots for what is typed, Caps Lock under it when on, the prompt under the field |
+| Updates, system upgrade, firmware upgrade, reset | the still mark and wordmark; "Installing Updates..." (or the mode's title) and "Do not turn off your computer" under them; a 240 by 3 px bar (white, or the accent in Steps) on a dark track, with "N% complete" |
 
 Every text is plymouth's: messages and prompts come from the system, titles
 from the theme file, in plymouth's label font (the initramfs carries Ubuntu's
@@ -28,7 +36,7 @@ titles are English: plymouth translates them only from its own catalog.
 
 ## Promises
 
-1. **No wait plymouth can lose.** Every mode in `better-os.plymouth`
+1. **No wait plymouth can lose.** Every mode of every direction's theme
    (`boot-up`, `shutdown`, `reboot`, `updates`, `system-upgrade`,
    `firmware-upgrade`, `system-reset`) says `UseEndAnimation=false`;
    two-step defaults a mode that leaves it out to true
@@ -48,50 +56,63 @@ titles are English: plymouth translates them only from its own catalog.
 2. **The loop.** Two-step's throbber shows frame
    `n × (t mod 2 s) ÷ 2 s` of its `throbber-*.png` frames (loaded in version
    order), on a timer of 30 per second (`ply-throbber.c:53-58`,
-   `animate_at_time`, `on_timeout`), and loops until stopped. The theme has
-   60 frames, one per tick. Plymouth draws no faster than 30 per second
-   whatever the panel's rate. Both ends of the arc travel exactly one turn
-   per loop and the light is gone before the loop ends, so the last frame
-   leads into the first.
-3. **The light falls on the mark.** The mark is `watermark.png`, drawn in
-   every state, and each frame is a column of the same size (136 by 244)
-   that is clear except for the light over the tile and the ring at the
-   bottom. With both alignments at 0.5, two-step places the watermark
-   (`view_load`, `plugin.c:688-693`) and the throbber
-   (`view_start_progress_animation`, `plugin.c:951-958`) at the same pixel.
-   When the throbber stops, or a password is asked for, the mark stays.
+   `animate_at_time`, `on_timeout`), and loops until stopped. Each direction
+   has 60 frames, one per tick; plymouth draws no faster than 30 per second
+   whatever the panel's rate. Every motion ends where it starts (the line
+   faded to its trace, the dot faded out, the dots at rest), so the last
+   frame leads into the first.
+3. **The mark moves itself.** The mark and wordmark are `watermark.png`,
+   drawn in every state; each frame is a column of the same size. With both
+   alignments at 0.5, two-step places the watermark (`view_load`,
+   `plugin.c:688-693`) and the throbber (`view_start_progress_animation`,
+   `plugin.c:951-958`) at the same pixel. A frame covers the mark's box with
+   the background colour and draws the mark at that moment, so the motion
+   can dim, draw or move the mark; outside the mark's box a frame is clear,
+   so the wordmark and messages show through. That holds only on one flat
+   colour: every theme's `BackgroundStartColor` equals its
+   `BackgroundEndColor` (plymouth paints a gradient only when they differ,
+   `view_load`) and none ships `background.png`. When the throbber stops,
+   or a password is asked for, the still mark stays.
 4. **No firmware logo.** `UseFirmwareBackground=false` in every mode, so the
-   ACPI BGRT image is never loaded (`plugin.c:1352-1358`) and the screen is
-   black from the moment the splash shows. The vendor's logo, which the
-   firmware draws before Linux starts, gives way to the Better OS mark; on a
-   machine without a BGRT image it looks the same. No `bgrt-fallback.png`
-   ships.
-5. **The password card never sits under a message.** Two-step writes a
-   message under the throbber (`MessageBelowAnimation`, `plugin.c:2231-2234`) and
-   has no way to take it down, so the card sits lower
-   (`DialogVerticalAlignment=.74`). On a screen shorter than about 900
-   logical pixels a long-lived message can still touch the card's top edge.
-6. **The field shows a question's text.** For a question (not a password)
+   ACPI BGRT image is never loaded (`plugin.c:1352-1358`). The vendor's
+   logo, which the firmware draws before Linux starts, gives way to the
+   Better OS mark; on a machine without a BGRT image it looks the same. No
+   `bgrt-fallback.png` ships.
+5. **The password field never sits under a message.** Two-step writes a
+   message under the throbber (`MessageBelowAnimation`, `plugin.c:2231-2234`)
+   and has no way to take it down, so the field sits lower
+   (`DialogVerticalAlignment` .73 for Trace and Steps, .66 for Pulse, whose
+   column is short). On a screen shorter than about 800 logical pixels a
+   long-lived message can still come close to the field.
+6. **A typed question is hard to read.** For a question (not a password)
    plymouth draws the typed text in black and two-step does not change the
-   colour (`ply-entry.c:96`), so the field is light (`#fbfbfb`).
+   colour (`ply-entry.c:96`); the field is dark, so such text is dark on
+   dark. Disk passwords are dots, which are white. No Ubuntu or Zorin boot
+   step asks a question through plymouth that this project knows of; the
+   first version's light field (legible, but out of place) was traded for
+   this.
 7. **Scale.** The images are drawn for scale 1. Two-step 24.004.60 has no
    `@2x` lookup: every image is loaded at device scale 1 and interpolated on
    a scale-2 display
    (`ply_pixel_buffer_fill_with_argb32_data_at_opacity_with_clip_and_scale`).
-   The art is made of smooth shapes with no hairline, so it enlarges
-   cleanly; text is drawn at the display's scale. Plymouth chooses scale 2
-   only when the panel is dense enough (`get_device_scale`, Ubuntu's patches
-   0016 and 0017).
-8. **Small.** The 66 images are 95 KiB in all (each is copied into every
-   initramfs); a test fails above 160 KiB.
-9. **Reproducible.** The SVG sources are in `packaging/boot-splash/art/`;
-   the frames are a formula in `crates/boot-splash-art`
-   (`frame_svg`). `packaging/build-deb.sh` runs `better-boot-splash-art
-   theme` to make the PNGs; no PNG is checked in. The output reads no font
-   and writes no time, so the same source makes the same bytes (a test).
-10. **Original artwork.** Every image is drawn for this project and is
-    GPL-3.0-or-later like the repository; no third-party asset, so
-    `docs/third-party-licenses.md` gains nothing for it.
+   The marks are lines and dots of 5 or more pixels with no hairline, so
+   they enlarge cleanly; text is drawn at the display's scale. Plymouth
+   chooses scale 2 only when the panel is dense enough (`get_device_scale`,
+   Ubuntu's patches 0016 and 0017).
+8. **Small.** Each direction's 65 images are copied into every initramfs:
+   Trace 129 KiB, Steps 66 KiB, Pulse 74 KiB; a test fails any above
+   160 KiB.
+9. **Reproducible.** The still sources are in `packaging/boot-splash/art/`
+   (the wordmark, the padlock, the field, the dot, Caps Lock); the marks and
+   their frames are formulas in `crates/boot-splash-art`
+   (`directions.rs`). `packaging/build-deb.sh` runs `better-boot-splash-art
+   theme` to make the theme file and the PNGs; no PNG is checked in. The
+   output reads no font and writes no time, so the same source makes the
+   same bytes (a test).
+10. **Original artwork.** Every image, the wordmark's letterforms included,
+    is drawn for this project and is GPL-3.0-or-later like the repository;
+    no font or third-party asset, so `docs/third-party-licenses.md` gains
+    nothing for it.
 
 ## Install and removal
 
@@ -121,18 +142,38 @@ method. The package's maintainer scripts (`packaging/maintainer/boot-splash.sh`)
   background Zorin's theme also names, and it reaches GRUB at the next
   `update-grub` the system runs.
 
-**Off without removal is not built.** Better Manager's Disable records the
-component off, but the splash keeps showing until it is removed: making it
-stop needs root, and the daemon has no method for it (ADR 0048, decision 2
-for the owner).
+
+**Installed or removed, never disabled** (decided 2026-12-06, ADR 0048).
+Making the splash stop showing means switching the alternative and
+rebuilding every initramfs, which needs root, and only the package's own
+maintainer scripts have it; the daemon gains no method for it. So the
+manifest says `remove_to_turn_off: true`, `manager-core` refuses Disable for
+it (`ManagerError::RemoveToTurnOff`), and the component's page in Better
+Manager shows no Disable but a disabled card that says why: "This component
+can't be disabled. It changes how the computer starts, which needs
+administrator rights only its installation has, so it is either installed or
+removed. Remove it to go back to how this computer was before." (zh-TW:
+「這個元件無法停用。它改變的是電腦開機的方式，這需要只有安裝時才有的系統
+管理員權限，所以它只有安裝和移除兩種狀態。移除它，就會回到這台電腦原本的
+樣子。」). Remove is one action and leaves the machine as it was. A manager
+from before the field ignores it and still offers Disable, which there
+changes only the record; the first manager that carries this component
+also carries the field.
 
 ## How to tell it is done
 
-- `cargo test -p boot-splash-art`: no mode has an end animation, an omitted
-  key would count as on, every image two-step looks up is made at the right
-  size, the loop has no jump, the light passes once and rests, the light is
-  clipped to the drawn tile, frames are clear outside the mark and the ring,
-  output is byte for byte reproducible and under 160 KiB.
+- `cargo test -p boot-splash-art`: the default names a direction; no mode of
+  any direction has an end animation, and an omitted key would count as on;
+  every theme names its directory and places the mark and frames at one
+  pixel; the background under the mark is one flat colour with no image;
+  every image two-step looks up is made at the column's size, with no card;
+  every loop ends where it starts and no frame jumps; frames draw only the
+  mark's box; the marks have no gradient, filter or shadow; output is byte
+  for byte reproducible and under 160 KiB per direction.
+- `cargo test -p better-core`, `-p manager-core`, `-p manager-gui`: the
+  manifest field defaults to false and round-trips; Disable is refused for
+  the boot splash and Remove is planned; the page's reason exists in both
+  locales.
 - `packaging/tests/boot-splash.test.sh`: the maintainer scripts against the
   real update-alternatives on a scratch root: a fresh install outranks 200
   and 210 and rebuilds once in a transient unit; an upgrade rebuilds; removal
@@ -140,10 +181,11 @@ for the owner).
   and removal with no rebuild; without systemd or in a chroot the rebuild
   runs in place; a failed rebuild fails postinst and prerm, and abort-remove
   restores; with no update-initramfs it registers and says so.
-- `packaging/verify-deb.sh`: the package holds exactly the theme, the grub
-  file, 66 PNG images (60 frames the watermark's size), and the notices;
-  every mode turns the end animation off; the scripts register at 300,
-  remove, and rebuild every initramfs through `systemd-run`.
+- `packaging/verify-deb.sh`: the package holds only the theme file (the
+  default direction's, byte for byte), the grub file, the five stills, the
+  60 frames the watermark's size, and the notices; the background is one
+  colour; every mode turns the end animation off; the scripts register at
+  300, remove, and rebuild every initramfs through `systemd-run`.
 - `packaging/boot-splash/container/run.sh` (CI, Ubuntu 22.04 and 24.04, amd64
   and arm64): on a real systemd with two kernels, apt installs and removes the
   package from inside a unit sandboxed like `better-manager-daemon.service`;
@@ -154,9 +196,10 @@ for the owner).
 - Rendered by the real plymouthd 24.004.60 with its X11 renderer
   (`plymouth-x11` from Ubuntu's archive, never installed: bound into a
   bubblewrap sandbox in a Xephyr inside a headless sway) at scale 1
-  (1920 by 1080) and 2 (2880 by 1800): boot with its loop, a message, the
-  disk password, updates, shutdown, and restart, in
-  `/home/tim/Developer/better-os-evidence/boot-splash/plymouth/`.
+  (1920 by 1080) and 2 (2880 by 1800), each direction: boot with its loop, a
+  message, the disk password, updates, shutdown, and restart, in
+  `/home/tim/Developer/better-os-evidence/boot-splash/directions/<name>/`,
+  with the side-by-side sheet beside them.
 - Owed on the owner's machine: a real boot, the password prompt of an
   encrypted disk if there is one, a shutdown, and the gap between GDM's
   "starting to manage displays" and plymouthd's `SIGRTMIN+21` (ticket 139).

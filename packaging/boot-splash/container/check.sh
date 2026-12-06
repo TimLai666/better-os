@@ -99,7 +99,7 @@ as_daemon apt-get install -y --no-download "$DEB" >"$WORK/install.log" 2>&1 &&
 [[ "$(status)" == auto ]] && pass 'the alternative stays automatic' || fail "status: $(status)"
 for kernel in "${KERNELS[@]}"; do
     listing="$(themes_in "$kernel")"
-    for file in better-os.plymouth watermark.png throbber-0001.png throbber-0060.png entry.png bullet.png lock.png box.png capslock.png; do
+    for file in better-os.plymouth watermark.png throbber-0001.png throbber-0060.png entry.png bullet.png lock.png capslock.png; do
         grep -q "usr/share/plymouth/themes/better-os/$file$" <<<"$listing" ||
             fail "the initramfs of $kernel lacks $file"
     done

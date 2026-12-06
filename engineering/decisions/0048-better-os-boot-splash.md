@@ -4,7 +4,7 @@
 
 Proposed on 2026-12-06 (ticket 325), after the owner asked for a Better OS
 boot splash that is good looking and animated. Waits for the owner on the
-three decisions at the end. ADR 0044's login path and ADR 0033's login
+two decisions at the end. ADR 0044's login path and ADR 0033's login
 screen watch are unchanged.
 
 ## Context
@@ -98,12 +98,6 @@ drivers.
 - One action installs it and one removes it, through Better Manager's
   existing component install; nothing else is needed. It takes effect at the
   next boot (`restart: reboot`).
-- **Turning it off without removing it is not possible yet.** Better
-  Manager's Disable flips the component's record and stops its user units;
-  this component has none, and making the splash stop showing needs root.
-  Until the owner decides (below), Disable leaves the splash showing, which
-  AGENTS.md's rule that only disabling or removing keeps a component off
-  does not allow; the spec and ticket 325 say so.
 - Installing it on a machine with several kernels takes as long as
   rebuilding each initramfs (an estimate of ten to thirty seconds each,
   not measured on the owner's machine).
@@ -112,15 +106,27 @@ drivers.
   `libply-splash-graphics`), so on a HiDPI panel the images are enlarged
   smoothly, not drawn at twice the pixels; the text is drawn at the display's
   scale.
+- **Installed or removed, never disabled** (decided 2026-12-06 by the
+  coordinator for the owner, on this record's recommendation). Better
+  Manager's Disable flips the record and stops user units; this component
+  has none, and making the splash stop showing needs root. So the manifest
+  says `remove_to_turn_off: true` (a top-level field a released manager
+  ignores), `manager-core` refuses Disable for it, and the component's page
+  offers Remove and says why there is no Disable. No daemon method is added.
+  A manager from before the field still shows Disable, which there changes
+  only the record; the first manager that carries this component carries the
+  field too.
+- The look is decided by the owner among three directions
+  (`design/boot-splash/decisions.md`); every direction keeps every rule
+  above, and switching between them is one line in
+  `packaging/boot-splash/directions/DEFAULT`.
 
 ## Decisions for the owner
 
 1. Accept this record: its own component, priority 300, the rebuild in a
    transient unit.
-2. Off without removal: (a) Better Manager offers only Remove for this
-   component (a manager-core change and a manifest field old managers
-   ignore), or (b) a daemon method that switches the alternative (a new
-   privileged surface). Recommended: (a).
-3. The artwork: the mark (a tile in DESIGN.md's two accent blues with two
-   rising chevrons), black background rather than the firmware logo, and the
-   light that crosses the mark once a loop above a WinUI-style progress ring.
+2. The direction: Trace (the package's), Steps, or Pulse
+   (`design/boot-splash/decisions.md`; renders and a side-by-side sheet in
+   `/home/tim/Developer/better-os-evidence/boot-splash/directions/`). The
+   first version's glossy tile and ring were turned down on 2026-12-06 as
+   dated, and each direction proposes a new flat mark.

@@ -770,6 +770,18 @@ pub(crate) fn first_party(
                 "直接移除外接磁碟，並如實告訴你什麼時候可以拔除。",
             ),
         ),
+        "better-boot-splash" => pick(
+            (
+                "Better OS Boot Splash",
+                "The Better OS splash at start and shutdown",
+                "Shows the Better OS mark while the computer starts, restarts, and shuts down, and never holds the login screen back. It takes effect at the next start.",
+            ),
+            (
+                "Better OS 開機畫面",
+                "開機和關機時的 Better OS 畫面",
+                "電腦開機、重新啟動和關機時顯示 Better OS 標誌，而且不會拖住登入畫面。下次開機時生效。",
+            ),
+        ),
         _ => None,
     }
 }

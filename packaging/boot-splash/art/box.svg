@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 72" width="360" height="72">
-  <!-- The card behind the password field (box.png): DESIGN.md's dialog fill
-       in the dark appearance, the 8px radius of what floats, and its 1px
-       stroke. Original artwork, GPL-3.0-or-later. -->
-  <rect x="0.5" y="0.5" width="359" height="71" rx="8" fill="#2b2b2b" stroke="#ffffff" stroke-opacity="0.08"/>
-</svg>
