@@ -27,16 +27,29 @@ fn both_units_keep_sys_read_only_and_open_nothing_under_it() {
 }
 
 /// ADR 0050: the daemon and the dpkg runs it starts read `/usr/lib/modules`
-/// (mkinitramfs writes an initramfs with no drivers when it cannot), and
-/// still load and unload no module. `ProtectKernelModules=` would hide the
-/// tree; its other two parts are spelled out instead, with EPERM rather than
-/// the filter's default kill, and nothing that would add `NoNewPrivileges`
-/// (ADR 0007).
+/// (mkinitramfs writes an initramfs with no drivers when it cannot), cannot
+/// write it (as under the hidden mount, a package that installs modules
+/// fails at unpack), and still load and unload no module.
+/// `ProtectKernelModules=` would hide the tree; its other two parts are
+/// spelled out instead, with EPERM rather than the filter's default kill,
+/// and nothing that would add `NoNewPrivileges` (ADR 0007): neither the
+/// setting nor a user other than root, under which the filter implies it.
 #[test]
 fn the_daemon_sees_the_modules_tree_and_loads_no_module() {
     let lines: Vec<&str> = DAEMON.lines().collect();
-    assert!(!lines.iter().any(|l| l.starts_with("ProtectKernelModules=")));
-    assert!(!lines.iter().any(|l| l.starts_with("NoNewPrivileges=")));
+    for absent in [
+        "ProtectKernelModules=",
+        "NoNewPrivileges=",
+        "User=",
+        "DynamicUser=",
+        "ProtectSystem=",
+    ] {
+        assert!(!lines.iter().any(|l| l.starts_with(absent)), "{absent}");
+    }
+    assert_eq!(
+        values(DAEMON, "ReadOnlyPaths"),
+        ["-/usr/lib/modules", "-/lib/modules"]
+    );
     assert!(lines.contains(&"CapabilityBoundingSet=~CAP_SYS_MODULE"));
     assert_eq!(values(DAEMON, "CapabilityBoundingSet"), ["~CAP_SYS_MODULE"]);
     // The one filter, so the error number below applies to it alone.

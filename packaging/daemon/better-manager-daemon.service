@@ -17,21 +17,23 @@ Restart=no
 # PrivateNetwork would stop apt fetching dependencies from the archives.
 ProtectHome=yes
 PrivateTmp=yes
-# No module is loaded or unloaded from here, and nothing the daemon runs can
-# do it either (ADR 0050): CAP_SYS_MODULE is out of the bounding set and the
-# module system calls fail with EPERM, the two things ProtectKernelModules=
-# did besides hiding /usr/lib/modules. That third thing is left out on
-# purpose: mkinitramfs, which dpkg triggers run for plymouth, firmware,
-# kernels, and cryptsetup, does not fail when it cannot read
-# /lib/modules/<release>; it warns and writes an initramfs with no drivers,
-# which leaves a machine with an encrypted root unable to boot. EPERM rather
-# than the filter's default kill, so a maintainer script's modprobe fails
-# like an unprivileged one and the script goes on. A unit running as root
-# with CAP_SYS_ADMIN gets no implied NoNewPrivileges from the filter (see
-# ADR 0007 for why it must not have it).
+# The daemon and what it runs cannot load or unload a module themselves
+# (ADR 0050): CAP_SYS_MODULE is out of the bounding set and the module
+# system calls fail with EPERM, two of the three things ProtectKernelModules=
+# did. The third, hiding /usr/lib/modules, is left out on purpose:
+# mkinitramfs, which dpkg triggers run for plymouth, firmware, kernels, and
+# cryptsetup, does not fail when it cannot read /lib/modules/<release>; it
+# warns and writes an initramfs with no drivers. The tree stays read-only, as
+# the hidden mount was, so a package that installs modules still fails at
+# unpack and nothing can be planted there for the kernel to load later. EPERM
+# rather than the filter's default kill, so a maintainer script's modprobe
+# exits 1 and the script goes on. A unit running as root with CAP_SYS_ADMIN
+# gets no implied NoNewPrivileges from the filter (ADR 0007 says why it must
+# not have it); so no User= or DynamicUser= either.
 CapabilityBoundingSet=~CAP_SYS_MODULE
 SystemCallFilter=~@module
 SystemCallErrorNumber=EPERM
+ReadOnlyPaths=-/usr/lib/modules -/lib/modules
 # /sys and the kernel tunables are read-only to the daemon and to everything
 # it runs (ADR 0029). ProtectKernelTunables= covers /proc/sys, but on Ubuntu
 # 24.04's systemd 255 it leaves /sys writable: its read-only /sys entry is

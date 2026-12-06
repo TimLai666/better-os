@@ -185,16 +185,19 @@ and reports `apt_busy`, and a transaction is refused as `dpkg_interrupted`
 until the other run finishes. Neither changes anything.
 
 The repair runs inside the daemon's systemd unit and inherits its hardening,
-which ADR 0007 decided and this decision does not change: `ProtectKernelModules`,
-`ProtectKernelTunables`, `ProtectHome`, and `DevicePolicy=closed`, among others.
-The most common interrupted run is a kernel or initramfs upgrade, and its
-maintainer scripts call `depmod`, `update-initramfs`, and `grub-probe`. With
-`/usr/lib/modules` made inaccessible and block devices closed, those can fail
-inside the sandbox when they would succeed from a terminal. This has not been
-verified. (Since [ADR 0050](/engineering/decisions/0050-daemon-sees-kernel-modules.md),
-2026-12-06, `/usr/lib/modules` is readable in the daemon's unit and
-`mkinitramfs` there is shown to include the drivers; block devices are
-still closed, and the rest of this paragraph still holds for them.) The way to verify it is a virtual machine, never a host: leave a
+which ADR 0007 decided (amended by
+[ADR 0050](/engineering/decisions/0050-daemon-sees-kernel-modules.md)) and
+this decision does not change: `ProtectKernelTunables`, `ProtectHome`,
+`DevicePolicy=closed`, no module loading, and a read-only
+`/usr/lib/modules`, among others. The most common interrupted run is a
+kernel or initramfs upgrade, and its maintainer scripts call `depmod`,
+`update-initramfs`, and `grub-probe`. When this was decided,
+`/usr/lib/modules` was inaccessible (`ProtectKernelModules`); since ADR
+0050 (2026-12-06) it is readable and `mkinitramfs` there is shown to
+include the drivers. It is still read-only, so a kernel's own `depmod` or
+unpack fails, and block devices are still closed, so those can fail
+inside the sandbox when they would succeed from a terminal. This has not
+been verified. The way to verify it is a virtual machine, never a host: leave a
 `linux-image` package unpacked and unconfigured, then run
 `systemd-run --wait --pipe` with the unit's hardening properties set by `-p` on
 `dpkg --configure -a`, and compare it with the same command run outside the

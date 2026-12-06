@@ -43,7 +43,7 @@ the module system calls, and hides `/lib/modules`) and `BindReadOnlyPaths=/sys`
 (ADR 0029). (Since [ADR 0050](/engineering/decisions/0050-daemon-sees-kernel-modules.md),
 2026-12-06, the unit sets `CapabilityBoundingSet=~CAP_SYS_MODULE` and
 `SystemCallFilter=~@module` in its place: module loading is still off and
-`/lib/modules` is readable.)
+`/lib/modules` is readable and read-only.)
 
 ### Why reloading the in-tree module is allowed under Secure Boot
 

@@ -1324,14 +1324,17 @@ if grep -q '^\[Install\]' "$daemon_extract/usr/lib/systemd/system/better-manager
     exit 1
 fi
 # ADR 0050: the daemon and everything it runs can read /usr/lib/modules (so
-# mkinitramfs in a maintainer script or trigger finds the drivers), and still
-# cannot load or unload a module.
+# mkinitramfs in a maintainer script or trigger finds the drivers), cannot
+# write it, and cannot load or unload a module. No user but root and no
+# NoNewPrivileges (ADR 0007; the filter implies it for any other user).
 daemon_unit="$daemon_extract/usr/lib/systemd/system/better-manager-daemon.service"
-if grep -q '^ProtectKernelModules=' "$daemon_unit" || grep -q '^NoNewPrivileges=' "$daemon_unit" \
+if grep -Eq '^(ProtectKernelModules|NoNewPrivileges|User|DynamicUser|ProtectSystem)=' "$daemon_unit" \
     || ! grep -qx 'CapabilityBoundingSet=~CAP_SYS_MODULE' "$daemon_unit" \
     || ! grep -qx 'SystemCallFilter=~@module' "$daemon_unit" \
     || ! grep -qx 'SystemCallErrorNumber=EPERM' "$daemon_unit" \
-    || [[ "$(grep -c '^SystemCallFilter=' "$daemon_unit")" != 1 ]]; then
+    || ! grep -qx 'ReadOnlyPaths=-/usr/lib/modules -/lib/modules' "$daemon_unit" \
+    || [[ "$(grep -c '^SystemCallFilter=' "$daemon_unit")" != 1 ]] \
+    || [[ "$(grep -c '^SystemCallErrorNumber=' "$daemon_unit")" != 1 ]]; then
     printf 'The privileged service unit must see /usr/lib/modules and load no module (ADR 0050)\n' >&2
     exit 1
 fi

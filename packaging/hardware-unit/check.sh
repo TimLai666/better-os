@@ -50,9 +50,15 @@ journalctl -u better-hardware-restore.service -o cat --no-pager | tail -n 2
 [[ "$(cat "$bat/charge_control_end_threshold")" == "80" ]] || fail "the restore wrote nothing"
 echo "PASS restore unit: charge limit 100 -> 80 through the helper"
 
+# The [Service] lines of an installed unit, less what makes it that unit (its
+# type, bus name, command, and restart policy) and the comments: its sandbox.
+sandbox_of() {
+    sed -n '/^\[Service\]/,/^\[Install\]/p' "/usr/lib/systemd/system/$1" \
+        | grep -vE '^\[|^(Type|BusName|ExecStart|Restart)=|^#|^$'
+}
+
 # 2. Units with the daemon's own [Service] sandbox.
-service_lines="$(sed -n '/^\[Service\]/,$p' /usr/lib/systemd/system/better-manager-daemon.service \
-    | grep -vE '^\[|^(Type|BusName|ExecStart|Restart)=|^#|^$')"
+service_lines="$(sandbox_of better-manager-daemon.service)"
 sandboxed() {
     local name="$1"; shift
     {
@@ -85,8 +91,7 @@ fi
 echo "PASS daemon sandbox -> helper: pwm1_enable 2 -> 0"
 
 # The restore unit's own sandbox cannot write either.
-service_lines="$(sed -n '/^\[Service\]/,/^\[Install\]/p' /usr/lib/systemd/system/better-hardware-restore.service \
-    | grep -vE '^\[|^(Type|ExecStart)=|^#|^$')"
+service_lines="$(sandbox_of better-hardware-restore.service)"
 echo 100 > "$bat/charge_control_end_threshold"
 sandboxed t86-restore-direct /bin/sh -c "'echo 60 > $bat/charge_control_end_threshold; echo $real_value > $real && touch /run/t86-restore-real'"
 [[ "$(cat "$bat/charge_control_end_threshold")" == "100" && ! -e /run/t86-restore-real ]] \
@@ -344,8 +349,7 @@ echo "PASS removal: the USB-C recovery's choices are gone"
 # among them) inside it, and mkinitramfs does not fail when it cannot read
 # /lib/modules/<release>: it writes an initramfs with no drivers. Units here
 # carry the installed unit's own [Service] lines.
-daemon_lines="$(sed -n '/^\[Service\]/,$p' /usr/lib/systemd/system/better-manager-daemon.service \
-    | grep -vE '^\[|^(Type|BusName|ExecStart|Restart)=|^#|^$')"
+daemon_lines="$(sandbox_of better-manager-daemon.service)"
 # in_daemon_unit NAME DROP EXTRA SCRIPT ARGS...: runs /bin/sh SCRIPT ARGS in a
 # oneshot unit with the daemon's lines, less those matching the extended
 # regular expression DROP, plus the lines in EXTRA; prints what it wrote.
@@ -400,6 +404,9 @@ ls "/lib/modules/$release/kernel" >/dev/null && echo MODULES-LISTED
 module="$(find "/lib/modules/$release/kernel" -type f -name '*.ko*' -print -quit)"
 [ -n "$module" ] && cat "$module" >/dev/null && echo MODULE-READ
 [ -s "/lib/modules/$release/modules.dep" ] && echo DEP-READ
+touch "/usr/lib/modules/$release/better-os-probe" 2>/dev/null && echo WROTE-USR-MODULES
+touch "/lib/modules/$release/better-os-probe" 2>/dev/null && echo WROTE-LIB-MODULES
+mkdir /usr/lib/modules/better-os-probe 2>/dev/null && echo MADE-RELEASE-DIR
 bnd="$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status)"
 [ $(( (0x$bnd >> 16) & 1 )) -eq 0 ] && echo NO-CAP-SYS-MODULE
 [ $(( (0x$bnd >> 21) & 1 )) -eq 1 ] && echo HAS-CAP-SYS-ADMIN
@@ -416,7 +423,12 @@ for wanted in PROBE-STARTED MODULES-LISTED MODULE-READ DEP-READ NO-CAP-SYS-MODUL
     HAS-CAP-SYS-ADMIN NNP-OFF ready init_module=1 finit_module=1 delete_module=1 SURVIVED; do
     grep -qx -- "$wanted" <<< "$out" || fail "the daemon's unit did not show $wanted: $out"
 done
-echo "PASS daemon unit: reads /lib/modules/$release; CAP_SYS_MODULE out of its bounding set; init_module, finit_module, delete_module fail with EPERM and the caller goes on; no NoNewPrivileges"
+for marker in WROTE-USR-MODULES WROTE-LIB-MODULES MADE-RELEASE-DIR; do
+    [[ "$out" != *"$marker"* ]] || fail "the daemon's unit could write the modules tree ($marker): $out"
+done
+[[ ! -e "/usr/lib/modules/$release/better-os-probe" && ! -e /usr/lib/modules/better-os-probe ]] \
+    || fail "the daemon's unit left a file in the modules tree"
+echo "PASS daemon unit: reads /lib/modules/$release and cannot write it; CAP_SYS_MODULE out of its bounding set; init_module, finit_module, delete_module fail with EPERM and the caller goes on; no NoNewPrivileges"
 rm -f "$ucsi_dir/ucsi_acpi.ko"
 
 # 7b. The system call filter on its own, with CAP_SYS_MODULE left in: the
@@ -445,13 +457,66 @@ grep -qx 'mkinitramfs-exit=0' <<< "$out" || fail "mkinitramfs failed in the daem
 drivers="$(lsinitramfs /run/t50-initrd-daemon.img | grep -cE '/kernel/.*\.ko' || true)"
 [[ "$drivers" -gt 0 ]] || fail "the initramfs built in the daemon's unit has no drivers: $out"
 old="$(in_daemon_unit t50-initrd-old '^$' 'ProtectKernelModules=yes' /run/t50-mkinitramfs.sh "$release" /run/t50-initrd-old.img)"
-old_drivers=0
-if [[ -s /run/t50-initrd-old.img ]]; then
-    old_drivers="$(lsinitramfs /run/t50-initrd-old.img | grep -cE '/kernel/.*\.ko' || true)"
-fi
+# The control must have run and succeeded, or a missing image would pass it.
+grep -qx 'mkinitramfs-exit=0' <<< "$old" || fail "mkinitramfs did not succeed in the control unit: $old"
+[[ -s /run/t50-initrd-old.img ]] || fail "the control unit wrote no initramfs: $old"
+old_drivers="$(lsinitramfs /run/t50-initrd-old.img | grep -cE '/kernel/.*\.ko' || true)"
 [[ "$old_drivers" -eq 0 ]] \
     || fail "with ProtectKernelModules=yes mkinitramfs still found $old_drivers drivers, so 7c proves nothing: $old"
 grep -E '^(W|E):' <<< "$old" | head -n 3 || true
 rm -f /run/t50-initrd-daemon.img /run/t50-initrd-old.img
-echo "PASS daemon unit: mkinitramfs $release carries $drivers drivers; with ProtectKernelModules=yes it carried none"
+echo "PASS daemon unit: mkinitramfs $release carries $drivers drivers; with ProtectKernelModules=yes it exited 0 and carried none"
+
+# 7d. cryptsetup's initramfs hook under DevicePolicy=closed, which ADR 0050
+# leaves as it is. The hook finds the crypt devices the root, /usr, or the
+# resume device sit on by walking /sys/dev/block and asking dmsetup, through
+# /dev/mapper/control, which dm devices are CRYPT; the device cgroup refuses
+# that node to the daemon. Stand-ins: a loop device under a device-mapper
+# linear mapping whose uuid says CRYPT (the subsystem dmsetup reports), named
+# as the resume device, so no dm-crypt module is needed and nothing is
+# mounted. The crypttab entry for it is what the initramfs needs to unlock
+# that device at boot. Shown, not fixed: the owner decides the device list.
+[[ -e /dev/mapper/control ]] || fail "no /dev/mapper/control: the runner's kernel has no device-mapper"
+backing=/run/t50-crypt-backing.img
+truncate -s 8M "$backing"
+loop="$(losetup -f)"
+if [[ ! -b "$loop" ]]; then
+    mknod "$loop" b 7 "${loop#/dev/loop}"
+fi
+losetup "$loop" "$backing"
+DM_DISABLE_UDEV=1 dmsetup create t50crypt --noudevsync \
+    --uuid "CRYPT-LUKS2-00000000000000000000000000000000-t50crypt" \
+    --table "0 $(blockdev --getsz "$loop") linear $loop 0"
+[[ "$(dmsetup info -c --noheadings -o subsystem t50crypt)" == "CRYPT" ]] \
+    || fail "the stand-in mapping does not read as CRYPT"
+printf 't50crypt %s none luks\n' "$loop" > /etc/crypttab
+mkdir -p /etc/initramfs-tools/conf.d
+echo RESUME=/dev/mapper/t50crypt > /etc/initramfs-tools/conf.d/resume
+cat > /run/t50-cryptroot.sh <<'CRYPTROOT'
+rm -rf "$2.d"
+mkinitramfs -o "$2" "$1"
+echo "mkinitramfs-exit=$?"
+unmkinitramfs "$2" "$2.d"
+tab="$(find "$2.d" -path '*/cryptroot/crypttab' -print -quit)"
+[ -n "$tab" ] && sed 's/^/CRYPTTAB: /' "$tab"
+rm -rf "$2.d" "$2"
+CRYPTROOT
+crypt_closed="$(in_daemon_unit t50-crypt-closed '^$' '' /run/t50-cryptroot.sh "$release" /run/t50-crypt-closed.img)"
+crypt_control="$(in_daemon_unit t50-crypt-control '^$' 'DeviceAllow=/dev/mapper/control rw' \
+    /run/t50-cryptroot.sh "$release" /run/t50-crypt-control.img)"
+dmsetup remove --noudevsync t50crypt || true
+losetup -d "$loop" || true
+rm -f "$backing" /etc/crypttab /etc/initramfs-tools/conf.d/resume
+for run in crypt_closed crypt_control; do
+    grep -qx 'mkinitramfs-exit=0' <<< "${!run}" || fail "mkinitramfs failed in $run: ${!run}"
+done
+grep -q '^CRYPTTAB: t50crypt ' <<< "$crypt_control" \
+    || fail "with /dev/mapper/control allowed the hook still left the device out, so 7d proves nothing: $crypt_control"
+if grep -q '^CRYPTTAB: t50crypt ' <<< "$crypt_closed"; then
+    echo "NOTE daemon unit: cryptsetup's hook kept the crypt device under DevicePolicy=closed"
+else
+    echo "NOTE daemon unit: under DevicePolicy=closed cryptsetup's hook left the crypt device out of the initramfs and mkinitramfs still exited 0; with DeviceAllow=/dev/mapper/control rw it is in"
+    grep -E '^cryptsetup:' <<< "$crypt_closed" | head -n 5 || true
+fi
+echo "PASS cryptroot hook: run under the daemon's lines with and without /dev/mapper/control"
 systemctl --version | head -n 1
