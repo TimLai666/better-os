@@ -77,3 +77,6 @@ splash, especially after Restart, once for good (forced power-off).
   missing, restart GDM with a short kill timeout. Ticket 267's login
   supervisor runs plymouth itself and must not wait on it without a
   deadline either.
+- 2026-12-06, owner: not now ("先不要") to letting the watch end a stuck
+  plymouthd before it restarts GDM. The watch keeps ADR 0033's one action;
+  ask again only with new evidence or when the owner brings it up.
