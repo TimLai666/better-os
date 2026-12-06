@@ -132,6 +132,15 @@ jobs:
       - name: The launcher's AppArmor profile makes the sandbox under the stock policy
         run: |
           set -eu
+          # The runner's shell holds descriptors of its own open (142, 145):
+          # the launcher refuses any beyond the standard three, as Better
+          # Files hands it none, so each run closes them first.
+          bare() (
+            for fd in $(ls "/proc/$BASHPID/fd"); do
+              if [ "$fd" -gt 2 ]; then eval "exec $fd>&-"; fi
+            done
+            exec "$@"
+          )
           host="$(rustc -vV | sed -n 's/^host: //p')"
           RUSTFLAGS="-C target-feature=+crt-static" cargo build -p files-sandbox --bin better-files-sandbox --target "$host" --target-dir target/static
           launcher="target/static/$host/debug/better-files-sandbox"
@@ -142,25 +151,25 @@ jobs:
             echo "bubblewrap made a sandbox directly under the stock policy" >&2
             exit 1
           fi
-          /usr/libexec/better-files/sandbox probe
+          bare /usr/libexec/better-files/sandbox probe
           echo "the launcher made the sandbox under the stock policy"
-          if "$launcher" probe; then
+          if bare "$launcher" probe; then
             echo "the launcher outside its profile's path made a sandbox" >&2
             exit 1
           fi
           # Under the profile, nothing but the sandbox: a user namespace of
           # its own inside is refused by the filter the launcher makes, and a
           # filter or any descriptor from the caller is refused outright.
-          if /usr/libexec/better-files/sandbox helper --program /usr/bin/unshare -- -r /usr/bin/true; then
+          if bare /usr/libexec/better-files/sandbox helper --program /usr/bin/unshare -- -r /usr/bin/true; then
             echo "unshare -r ran inside the launcher's sandbox" >&2
             exit 1
           fi
           printf '\006\000\000\000\000\000\377\177' > "$RUNNER_TEMP/allow-all.bpf"
-          if /usr/libexec/better-files/sandbox probe 3< "$RUNNER_TEMP/allow-all.bpf"; then
+          if bare sh -c 'exec 3< "$1"; exec /usr/libexec/better-files/sandbox probe' sh "$RUNNER_TEMP/allow-all.bpf"; then
             echo "the launcher ran with a descriptor from its caller" >&2
             exit 1
           fi
-          if /usr/libexec/better-files/sandbox probe --seccomp-fd 0; then
+          if bare /usr/libexec/better-files/sandbox probe --seccomp-fd 0; then
             echo "the launcher accepted a filter option" >&2
             exit 1
           fi
