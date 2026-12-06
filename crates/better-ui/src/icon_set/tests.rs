@@ -354,6 +354,12 @@ fn every_file_on_disk_is_in_the_set() {
 
 /// The squares a drawing has: `rect`s as wide as they are high, and closed
 /// subpaths written `M x y h s v s H x z` (or with `V`), as (x, y, side).
+/// This reads the drawing's text and draws nothing: it does not see a square
+/// made any other way (a relative `m`, curves, a transform, a `rect` inside
+/// a scaled group, rounded shapes a rasterizer would show as squares), so a
+/// new mark drawn like that passes it. It guards against the two drawings it
+/// was written for and their kind, not against every lookalike; reviewing a
+/// new picture by eye is still the check.
 fn squares(parsed: &[Element]) -> Vec<(f32, f32, f32)> {
     let mut found = Vec::new();
     for element in parsed {

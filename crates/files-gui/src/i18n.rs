@@ -617,9 +617,9 @@ pub enum ErrorLanguage {
 
 pub struct ErrorCopy {
     pub language: ErrorLanguage,
-    /// A partition of the disk the running system is on, that the running
-    /// system does not use (ticket 330): the disk is never ejected or
-    /// formatted, the partition can be unmounted.
+    /// A partition the running system does not use, on a disk where
+    /// something else is in its use or cannot be told (ticket 330): the disk
+    /// is never ejected or formatted, the partition can be unmounted.
     pub system_disk: &'static str,
     /// Why a drive is not ejected or formatted (ticket 171): the menu's one
     /// line, and the refusal's words when a request was sent anyway.
@@ -1182,7 +1182,7 @@ pub const EN_US: Copy = Copy {
     type_unknown_file: "File",
     errors: ErrorCopy {
         language: ErrorLanguage::English,
-        system_disk: "This partition is on the same disk as the running system, so the disk can't be ejected or formatted.",
+        system_disk: "Something on the same disk is in the running system's use, so the disk can't be ejected or formatted.",
         system_running: "This drive holds the running system, so it can't be ejected or formatted.",
         system_folder: "This drive holds a folder the running system uses, so it can't be ejected or formatted.",
         system_swap: "This drive holds swap the running system uses, so it can't be ejected or formatted.",
@@ -1735,7 +1735,7 @@ pub const ZH_TW: Copy = Copy {
     type_unknown_file: "檔案",
     errors: ErrorCopy {
         language: ErrorLanguage::TraditionalChinese,
-        system_disk: "這個分割區和正在執行的系統在同一顆磁碟上，所以不能退出或格式化這顆磁碟。",
+        system_disk: "同一顆磁碟上有系統正在使用的東西，所以不能退出或格式化這顆磁碟。",
         system_running: "這個磁碟上有正在執行的系統，所以不能退出或格式化。",
         system_folder: "這個磁碟上有系統正在使用的資料夾，所以不能退出或格式化。",
         system_swap: "這個磁碟上有系統正在使用的置換空間，所以不能退出或格式化。",

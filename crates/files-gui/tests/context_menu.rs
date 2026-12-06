@@ -397,11 +397,11 @@ fn a_second_partition_of_the_system_disk_keeps_its_disk_but_can_be_unmounted() {
     for (copy, line) in [
         (
             &EN_US,
-            "This partition is on the same disk as the running system, so the disk can't be ejected or formatted.",
+            "Something on the same disk is in the running system's use, so the disk can't be ejected or formatted.",
         ),
         (
             &ZH_TW,
-            "這個分割區和正在執行的系統在同一顆磁碟上，所以不能退出或格式化這顆磁碟。",
+            "同一顆磁碟上有系統正在使用的東西，所以不能退出或格式化這顆磁碟。",
         ),
     ] {
         let lines = sidebar_menu(device_row_kind(&row, Some(&data)), copy);
@@ -440,7 +440,7 @@ fn windows_beside_the_running_system_offers_unmount_and_says_why_not_eject() {
     assert_eq!(
         notes(&lines),
         [
-            "This partition is on the same disk as the running system, so the disk can't be ejected or formatted."
+            "Something on the same disk is in the running system's use, so the disk can't be ejected or formatted."
         ]
     );
     // Not mounted: Mount, never Unmount.
@@ -462,6 +462,33 @@ fn windows_beside_the_running_system_offers_unmount_and_says_why_not_eject() {
     assert_eq!(
         notes(&lines),
         ["This drive holds the running system, so it can't be ejected or formatted."]
+    );
+}
+
+/// Review of ticket 330: a free partition on a disk held by another
+/// partition's fstab line, or on a disk that cannot be told, is not "the
+/// mount table names this drive": the reason is something else on the disk.
+#[test]
+fn a_free_partition_on_a_disk_held_for_another_reason_says_so() {
+    for disk in [SystemUse::SystemTable, SystemUse::Unknown, SystemUse::Swap] {
+        let mut data = listed(DriveKind::Internal, disk.clone(), false);
+        data.volume_use = SystemUse::Free;
+        data.mount_point = Some("/media/me/Data".into());
+        let lines = sidebar_menu(drive_row_kind(&data), &EN_US);
+        assert_eq!(notes(&lines), [EN_US.errors.system_disk], "{disk:?}");
+        assert!(enabled(&lines, M::Unmount), "{disk:?}");
+        assert!(!commands(&lines).contains(&M::Eject));
+    }
+    // The partition itself named by fstab keeps its own reason.
+    let mut named = listed(DriveKind::Internal, SystemUse::SystemTable, false);
+    named.volume_use = SystemUse::SystemTable;
+    let lines = sidebar_menu(drive_row_kind(&named), &EN_US);
+    assert_eq!(notes(&lines), [EN_US.errors.system_table]);
+    // A partition only the storage service knows: its own use is unknown,
+    // so the disk's reason stands.
+    assert_eq!(
+        Withheld::of_row(&SystemUse::SystemTable, &SystemUse::Unknown),
+        Some(Withheld::SystemTable)
     );
 }
 

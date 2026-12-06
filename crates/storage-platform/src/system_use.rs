@@ -274,7 +274,8 @@ pub struct SystemSources {
     pub sources: Vec<SystemSource>,
     /// The device each `/etc/fstab` line outside Better OS's block names
     /// (`UUID=…`, `LABEL=…`, `PARTUUID=…`, `/dev/…`), and each systemd mount
-    /// unit's `What=` under `/etc/systemd/system` and `/run/systemd/system`.
+    /// unit's `What=` under `/etc/systemd/system`, `/run/systemd/system` and
+    /// the generators' three directories (none under `/mnt/better-os`).
     pub fstab: Vec<String>,
     /// Whose `/media/<name>/` folders are a person's ([`is_person_media`]).
     pub people: People,
@@ -448,6 +449,17 @@ fn mount_unit_sources(directory: &Path) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(&unit) else {
             continue;
         };
+        // Better OS's own block in fstab comes back from systemd's fstab
+        // generator as units under `/mnt/better-os`: those are Better OS's
+        // mounts, not the system's.
+        let ours = text.lines().any(|line| {
+            line.trim()
+                .strip_prefix("Where=")
+                .is_some_and(|place| Path::new(place.trim()).starts_with(MOUNT_BASE))
+        });
+        if ours {
+            continue;
+        }
         for line in text.lines() {
             if let Some(what) = line.trim().strip_prefix("What=") {
                 let what = unquoted_tag(what.trim());
@@ -649,13 +661,23 @@ impl SystemSources {
         let mut fstab = std::fs::read_to_string(etc.join("fstab"))
             .map(|text| parse_fstab(&text))
             .unwrap_or_default();
-        // Mount units an administrator or a package wrote (not the ones
-        // systemd generates from fstab, under /run/systemd/generator).
+        // Mount units an administrator or a package wrote, and the ones
+        // systemd's generators wrote this boot (systemd.generator(7): any of
+        // the normal, early and late directories may hold a mount unit), so
+        // a gpt-auto `/efi` or `/boot` automount that has not fired yet is
+        // the system's too (review of ticket 330). A generated unit for an
+        // fstab line names what that line already does.
         let run = roots
             .proc
             .parent()
             .map_or_else(|| PathBuf::from("/run"), |root| root.join("run"));
-        for directory in [etc.join("systemd/system"), run.join("systemd/system")] {
+        for directory in [
+            etc.join("systemd/system"),
+            run.join("systemd/system"),
+            run.join("systemd/generator"),
+            run.join("systemd/generator.early"),
+            run.join("systemd/generator.late"),
+        ] {
             for what in mount_unit_sources(&directory) {
                 if !fstab.contains(&what) {
                     fstab.push(what);
@@ -1202,6 +1224,71 @@ mod tests {
         let mut backup = volume("/b/sdd1", "/dev/sdd1", Some("/d/backup"), &[]);
         backup.block.id_uuid = Some("BACC-0001".into());
         assert_eq!(of(&read, &[backup], "/d/backup"), SystemUse::SystemTable);
+    }
+
+    /// Review of ticket 330: a unit a generator wrote this boot counts, in
+    /// each of the three directories systemd gives generators, so an
+    /// automount for the EFI partition that has not fired yet holds it;
+    /// the units systemd makes of Better OS's own fstab block do not.
+    #[test]
+    fn generated_mount_units_count_and_better_os_s_own_do_not() {
+        let (root, roots) = tree();
+        std::fs::write(roots.proc.join("self/mounts"), "").unwrap();
+        for (directory, unit, what, place) in [
+            (
+                "generator.late",
+                "efi.mount",
+                "/dev/disk/by-partuuid/0e5f-01",
+                "/efi",
+            ),
+            (
+                "generator",
+                "boot.mount",
+                "/dev/disk/by-uuid/B007-0001",
+                "/boot",
+            ),
+            ("generator.early", "srv.mount", "LABEL=Early", "/srv"),
+            (
+                "generator",
+                "mnt-better\\x2dos-01D9.mount",
+                "/dev/disk/by-uuid/01D9",
+                "/mnt/better-os/01D9",
+            ),
+        ] {
+            let dir = root.path().join("run/systemd").join(directory);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(unit),
+                format!("[Mount]\nWhat={what}\nWhere={place}\n"),
+            )
+            .unwrap();
+        }
+        // gpt-auto's automount stands for its mount unit beside it.
+        std::fs::write(
+            root.path().join("run/systemd/generator.late/efi.automount"),
+            "[Automount]\nWhere=/efi\n",
+        )
+        .unwrap();
+        let read = SystemSources::read(&roots).unwrap();
+        for expected in [
+            "/dev/disk/by-partuuid/0e5f-01",
+            "/dev/disk/by-uuid/B007-0001",
+            "LABEL=Early",
+        ] {
+            assert!(read.fstab.iter().any(|spec| spec == expected), "{read:?}");
+        }
+        assert!(
+            !read.fstab.iter().any(|spec| spec.contains("01D9")),
+            "{read:?}"
+        );
+        let mut esp = volume("/b/p1", "/dev/nvme0n1p1", Some("/d/nvme"), &[]);
+        esp.block.partition_uuid = Some("0E5F-01".into());
+        let mut windows = volume("/b/p3", "/dev/nvme0n1p3", Some("/d/nvme"), &[]);
+        windows.block.id_uuid = Some("01D9".into());
+        let devices = [esp, windows];
+        let system = SystemDrives::find(&devices, Some(&read));
+        assert_eq!(system.of_volume(&devices[0]), SystemUse::SystemTable);
+        assert_eq!(system.of_volume(&devices[1]), SystemUse::Free);
     }
 
     /// Second review: a system path mounted from a partition of a loop

@@ -225,12 +225,15 @@ pub(crate) fn description(drive: &Drive, c: &Copy) -> String {
         // Words from facts (ticket 330): "always mounted" only for what is
         // mounted, and "system drive" only for the one at `/`.
         Some(Locked::SystemDrive) => {
-            return match (&drive.mount_point, drive.kind) {
-                (Some(_), DriveKind::System) => c.system_drive.to_string(),
-                (Some(point), _) => c
+            // The place the system uses it, not where it was first
+            // mounted: `/media/tim/Data` bound to `/srv/data` is used at
+            // `/srv/data` (review of ticket 330).
+            return match (&drive.mount_point, drive.kind, &drive.volume_use) {
+                (Some(_), DriveKind::System, _) => c.system_drive.to_string(),
+                (Some(_), _, drive_mounts::listing::SystemUse::SystemFolder { path }) => c
                     .system_folder
-                    .replace("{path}", &point.display().to_string()),
-                (None, _) => c.system_held.to_string(),
+                    .replace("{path}", &path.display().to_string()),
+                _ => c.system_held.to_string(),
             };
         }
         Some(Locked::SystemTable { line, .. }) => {
@@ -715,6 +718,21 @@ mod tests {
             );
             home.mount_point = None;
             assert_eq!(description(&home, c), c.system_held);
+            // Mounted first in the person's media folder and bound to
+            // `/srv/data`: used at `/srv/data`.
+            let mut bound = drive(DriveKind::Internal, Some("DA7A"), Some("Data"));
+            bound.mount_point = Some("/media/tim/Data".into());
+            bound.volume_use = drive_mounts::listing::SystemUse::SystemFolder {
+                path: "/srv/data".into(),
+            };
+            bound.auto_mount = setting(&bound, &files);
+            assert_eq!(
+                description(&bound, c),
+                c.system_folder.replace("{path}", "/srv/data")
+            );
+            // Swap, mounted nowhere a person sees: no path is made up.
+            bound.volume_use = drive_mounts::listing::SystemUse::Swap;
+            assert_eq!(description(&bound, c), c.system_held);
         }
     }
 

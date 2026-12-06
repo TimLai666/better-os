@@ -143,8 +143,11 @@ UDisks2's devices.
   `/srv`, `/opt`, `/nix`, `/var/lib/docker`, `/tmp`, a live medium), holds
   swap in use (a partition, or the filesystem a swap file is on), or is named
   by an `/etc/fstab` line outside Better OS's own block or by the `What=`
-  of a mount or automount unit under `/etc/systemd/system` or
-  `/run/systemd/system` (a quoted tag, `UUID="…"`, and the
+  of a mount or automount unit under `/etc/systemd/system`,
+  `/run/systemd/system`, or the generators' `/run/systemd/generator`,
+  `generator.early` and `generator.late` (a gpt-auto `/efi` or `/boot`
+  automount that has not fired yet; units under `/mnt/better-os`, which
+  systemd makes of Better OS's own fstab block, are not counted) (a quoted tag, `UUID="…"`, and the
   `/dev/disk/by-*` forms count the same). A ZFS dataset holds
   the drives UDisks2 reports as `zfs_member` of its pool; a bcachefs mount
   holds every member it names; a mount whose source UDisks2 does not know
@@ -174,9 +177,14 @@ UDisks2's devices.
 - Better Files' menu for a partition that is free on a held disk offers
   **Unmount** (when it is mounted where the desktop mounts on demand, not at
   `/` and not under `/mnt/better-os`, which its choice owns) and neither
-  Eject nor Format, and says: "This partition is on the same disk as the
-  running system, so the disk can't be ejected or formatted." /
-  「這個分割區和正在執行的系統在同一顆磁碟上，所以不能退出或格式化這顆磁碟。」.
+  Eject nor Format, and says: "Something on the same disk is in the running
+  system's use, so the disk can't be ejected or formatted." /
+  「同一顆磁碟上有系統正在使用的東西，所以不能退出或格式化這顆磁碟。」, whatever
+  holds the disk (the running system, a system folder, swap, another
+  partition's fstab line, or a use that cannot be told). The rule for
+  unmounting on its own is one predicate, `drive_mounts::choice::unmountable`,
+  which Better Files' Unmount and the unmount after turning a drive off both
+  ask.
   Format stays off for it: Better Files formats a device the storage service
   lists, and on a disk that holds the running system ticket 171 offers no
   Format at all; a person who means to erase Windows uses the disk tool

@@ -301,7 +301,11 @@ impl Withheld {
         system: &storage_platform::SystemUse,
         volume: &storage_platform::SystemUse,
     ) -> Option<Self> {
-        if volume.permits_removal() && system.keeps_mounted() {
+        // The disk is held (or cannot be told) for something else on it:
+        // that is the reason, never this partition's own (review of ticket
+        // 330: a disk held by another partition's fstab line is not "the
+        // mount table names this drive").
+        if volume.permits_removal() && !system.permits_removal() {
             return Some(Withheld::SystemDisk);
         }
         Self::of(system)
@@ -379,16 +383,10 @@ pub fn device_row_kind(
     }
 }
 
-/// Whether a listed filesystem may be unmounted on its own (ticket 330): it
-/// is mounted where the desktop mounts on demand (never `/`, never Better
-/// OS's own mounts under `/mnt/better-os`, which its choice owns), and the
-/// running system does not use it. Windows' partition beside Linux is.
+/// Whether a listed filesystem may be unmounted on its own: the one rule,
+/// [`drive_mounts::choice::unmountable`].
 pub fn unmountable(drive: &drive_mounts::listing::Drive) -> bool {
-    drive.kind != drive_mounts::listing::DriveKind::System
-        && drive.volume_use.permits_removal()
-        && drive.mount_point.as_ref().is_some_and(|point| {
-            point != std::path::Path::new("/") && !point.starts_with(drive_mounts::ids::MOUNT_BASE)
-        })
+    drive_mounts::choice::unmountable(drive)
 }
 
 /// What the menu of a drive row only the drive listing has is: a drive the

@@ -224,18 +224,25 @@ pub fn follow_up(drive: &Drive, on: bool) -> FollowUp {
     let removable = matches!(drive.kind, DriveKind::Removable | DriveKind::Optical);
     match (&drive.mount_point, on) {
         (None, true) if removable && !drive.locked => FollowUp::Mount,
-        // Nothing of the running system is unmounted, nor a volume that
-        // cannot be told apart from one (ticket 171); another partition of
-        // the system's disk is (ticket 330).
-        (Some(point), false)
-            if drive.kind != DriveKind::System
-                && drive.volume_use.permits_removal()
-                && !point.starts_with(crate::ids::MOUNT_BASE) =>
-        {
-            FollowUp::Unmount
-        }
+        (Some(_), false) if unmountable(drive) => FollowUp::Unmount,
         _ => FollowUp::Nothing,
     }
+}
+
+/// Whether a listed filesystem may be unmounted on its own, by a window,
+/// through UDisks2 (tickets 171 and 330): the one rule Better Files' Unmount
+/// and the unmount after turning a drive off both ask. It is mounted, not at
+/// `/` and not under [`crate::ids::MOUNT_BASE`] (Better OS's own mounts,
+/// which the daemon unmounts with the choice), it is not the running
+/// system's drive, and the running system does not use the filesystem
+/// itself, nor can it not be told whether it does. Another partition of the
+/// system's disk (Windows beside Linux) may be.
+pub fn unmountable(drive: &Drive) -> bool {
+    drive.kind != DriveKind::System
+        && drive.volume_use.permits_removal()
+        && drive.mount_point.as_ref().is_some_and(|point| {
+            point != std::path::Path::new("/") && !point.starts_with(crate::ids::MOUNT_BASE)
+        })
 }
 
 #[cfg(test)]
@@ -438,6 +445,28 @@ mod tests {
         apply(&mut list, &none);
         assert_eq!(list[0].auto_mount, Some(AutoMount::open(false)));
         assert!(!shown(&list[0]));
+    }
+
+    /// Review of ticket 330: one rule for "may this be unmounted on its
+    /// own", and `/` is never it, whatever the listing says of its kind.
+    #[test]
+    fn the_one_unmount_rule_never_takes_root_or_better_os_s_own_mounts() {
+        let mut windows = drive(DriveKind::Internal, Some("01D9"), true);
+        windows.mount_point = Some("/media/tim/OS".into());
+        assert!(unmountable(&windows));
+        let mut root = windows.clone();
+        root.mount_point = Some("/".into());
+        assert!(!unmountable(&root));
+        assert_eq!(follow_up(&root, false), FollowUp::Nothing);
+        let mut ours = windows.clone();
+        ours.mount_point = Some("/mnt/better-os/01D9".into());
+        assert!(!unmountable(&ours));
+        let mut held = windows.clone();
+        held.volume_use = crate::listing::SystemUse::Unknown;
+        assert!(!unmountable(&held));
+        let mut absent = windows;
+        absent.mount_point = None;
+        assert!(!unmountable(&absent));
     }
 
     #[test]

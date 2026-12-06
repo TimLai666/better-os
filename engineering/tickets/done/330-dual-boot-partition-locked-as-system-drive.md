@@ -138,6 +138,17 @@ mark.
   icon with no logo found. The logo drawn is the machine's own Zorin OS logo
   (os-release is not redirected in a sandbox); the fixture's drives are not
   the machine's.
+- 2026-12-06, review fixes (PR 44): Better Manager names the place the
+  system uses a locked partition from `volume_use` (`/srv/data` for one
+  bound there from `/media/…`), never from its first mount; Better Files says
+  "Something on the same disk is in the running system's use…" for any free
+  partition on a disk held or unknown for another reason (an fstab line of
+  another partition included), not the disk's own reason; "may this be
+  unmounted on its own" is one predicate, `drive_mounts::choice::unmountable`,
+  which never takes `/`; mount units the generators wrote this boot
+  (`/run/systemd/generator`, `.early`, `.late`, systemd.generator(7)) count
+  as the system's table, except those under `/mnt/better-os`; the four-square
+  check's comment says what it cannot see. Tests for each.
 - Limits: the logo is read once per process, so an icon theme changed while
   a window is open shows after it restarts. Ubuntu's real `LOGO=` value and
   where Yaru keeps it were not observed on an Ubuntu machine; the test uses a
