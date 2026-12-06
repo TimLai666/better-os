@@ -15,7 +15,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void};
 
-use super::{Bitmap, ButtonState, Color, FrameKey, Insets, WindowButton};
+use super::{Bitmap, ButtonState, Color, FrameKey, Insets, ScrollbarStyle, WindowButton};
 
 type Ptr = *mut c_void;
 
@@ -221,6 +221,8 @@ pub struct Rendered {
     pub buttons: Vec<ButtonImages>,
     /// The theme's accent fill and the text drawn on it, when it has one.
     pub accent: Option<(Color, Color)>,
+    /// How the theme colours its overlay scrollbar, when GTK drew one.
+    pub scrollbar: Option<ScrollbarStyle>,
     /// Which library drew it, for the log and the gallery.
     pub drawn_by: &'static str,
 }
@@ -268,6 +270,7 @@ impl Rendered {
             header_padding: Insets::uniform(6.0),
             buttons,
             accent: None,
+            scrollbar: None,
             drawn_by: "test",
         }
     }
@@ -727,6 +730,84 @@ impl Renderer {
         })
     }
 
+    /// The overlay scrollbar's colours (ticket 332), from GTK's drawing of
+    /// the nodes `GtkScrolledWindow` gives it: `scrollbar.vertical
+    /// .overlay-indicator` (`.hovering` while the pointer is near) `> range >
+    /// trough > slider`. Each slider is drawn on a transparent canvas and its
+    /// opacity read at its middle, as a fraction of its text colour's, so the
+    /// kit applies the theme's proportions to its own text colour; the
+    /// outline (`gtk_snapshot_render_focus`, as for the window's) is kept as
+    /// drawn. `None` when a node draws nothing.
+    fn scrollbar(&self) -> Option<ScrollbarStyle> {
+        let window = self.node(None, "window.background", 1);
+        let scrolled = self.node(Some(&window), "scrolledwindow", 1);
+        let bar = |hovering: bool| {
+            let classes = if hovering {
+                "scrollbar.vertical.overlay-indicator.hovering"
+            } else {
+                "scrollbar.vertical.overlay-indicator"
+            };
+            let bar = self.node(Some(&scrolled), classes, 1);
+            let range = self.node(Some(&bar), "range.vertical", 1);
+            let trough = self.node(Some(&range), "trough", 1);
+            (bar, range, trough)
+        };
+        // A box the slider's 6px transparent border and 8px middle fit in.
+        const SIZE: u32 = 32;
+        let middle_alpha = |node: &Node| -> f32 {
+            let image = self.draw(SIZE, SIZE, |cr| {
+                self.render_box(node, cr, 0.0, 0.0, SIZE as f64, SIZE as f64)
+            });
+            image.alpha(SIZE / 2, SIZE / 2) as f32 / 255.0
+        };
+        let outline = |node: &Node| -> Option<Color> {
+            let ctx = self.context(node);
+            let image = self.draw(SIZE, SIZE, |cr| unsafe {
+                let g = &self.gtk;
+                let snapshot = (g.gtk_snapshot_new)();
+                (g.gtk_snapshot_render_focus)(snapshot, ctx, 0.0, 0.0, SIZE as f64, SIZE as f64);
+                let drawn = (g.gtk_snapshot_free_to_node)(snapshot);
+                if !drawn.is_null() {
+                    (g.gsk_render_node_draw)(drawn, cr);
+                    (g.gsk_render_node_unref)(drawn);
+                }
+            });
+            // The outline's most opaque pixel across the middle row.
+            (0..SIZE)
+                .map(|x| image.pixel(x, SIZE / 2))
+                .filter(|p| p[3] > 0)
+                .max_by_key(|p| p[3])
+                .map(|p| Color {
+                    r: p[0] as f32 / 255.0,
+                    g: p[1] as f32 / 255.0,
+                    b: p[2] as f32 / 255.0,
+                    a: p[3] as f32 / 255.0,
+                })
+        };
+        let (_thin_bar, _thin_range, thin_trough) = bar(false);
+        let (_wide_bar, _wide_range, wide_trough) = bar(true);
+        let rest = self.node(Some(&thin_trough), "slider", 1);
+        let over = self.node(Some(&wide_trough), "slider:hover", 1);
+        let dragged = self.node(Some(&wide_trough), "slider:hover:active", 1);
+        let wide = self.node(Some(&wide_trough), "slider", 1);
+        let text = self.color(&rest).a;
+        let thumb = [
+            ScrollbarStyle::fraction(middle_alpha(&rest), text),
+            ScrollbarStyle::fraction(middle_alpha(&over), self.color(&over).a),
+            ScrollbarStyle::fraction(middle_alpha(&dragged), self.color(&dragged).a),
+        ];
+        if thumb[0] <= 0.0 {
+            return None;
+        }
+        let track =
+            ScrollbarStyle::fraction(middle_alpha(&wide_trough), self.color(&wide_trough).a);
+        Some(ScrollbarStyle {
+            thumb,
+            track,
+            outline: [outline(&rest)?, outline(&wide)?],
+        })
+    }
+
     /// The top corner radius, measured from an opaque sample as Chromium
     /// does (`ComputeTopCornerRadius`): GTK 4 does not report CSS values.
     fn corner_radius(&self, key: &FrameKey) -> u32 {
@@ -1089,6 +1170,7 @@ impl Renderer {
                 _ => None,
             }
         };
+        let scrollbar = self.scrollbar();
         Rendered {
             key: key.clone(),
             scale,
@@ -1108,6 +1190,7 @@ impl Renderer {
             header_padding,
             buttons,
             accent,
+            scrollbar,
             drawn_by: if self.adw.is_some() {
                 "libadwaita"
             } else {

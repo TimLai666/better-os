@@ -313,6 +313,7 @@ pub fn frame_look_for(
         Some(rendered) => {
             let images = images_for(&rendered, window, cx);
             follow_drawn_accent(Some(&rendered), cx);
+            follow_drawn_scrollbar(rendered.scrollbar, dark, cx);
             if state == window_state(window) {
                 let looks = cx.default_global::<LastLooks>();
                 looks.0.insert(last, (rendered.clone(), images.clone()));
@@ -416,6 +417,28 @@ pub fn follow_desktop_accent(window: &mut Window, cx: &mut App) {
         None if service.gave_up() => follow_drawn_accent(None, cx),
         None => {}
     }
+}
+
+/// The overlay scrollbar's colours the desktop's theme gave the last GTK
+/// drawing, light and dark (ticket 332).
+#[derive(Default)]
+struct DesktopScrollbar([Option<system_frame::ScrollbarStyle>; 2]);
+
+impl Global for DesktopScrollbar {}
+
+fn follow_drawn_scrollbar(style: Option<system_frame::ScrollbarStyle>, dark: bool, cx: &mut App) {
+    if let Some(style) = style {
+        cx.default_global::<DesktopScrollbar>().0[dark as usize] = Some(style);
+    }
+}
+
+/// How to colour the overlay scrollbar ([`super::scrollbar`]): as the
+/// desktop's theme does once GTK has drawn a frame in this appearance, and
+/// as libadwaita does until then or without GTK.
+pub fn scrollbar_style(dark: bool, cx: &App) -> system_frame::ScrollbarStyle {
+    cx.try_global::<DesktopScrollbar>()
+        .and_then(|styles| styles.0[dark as usize])
+        .unwrap_or_else(|| system_frame::fallback_scrollbar(dark))
 }
 
 pub fn rgba(color: Color) -> Rgba {
@@ -1060,11 +1083,11 @@ pub fn corner_depth(inset: Pixels, window: &Window, cx: &App) -> Pixels {
 }
 
 /// A vertical scrollbar for a scroll area that reaches a window's bottom
-/// corner: laid over the area's trailing edge, with its track ending the
-/// curve's depth at the thumb's 4px inset above the window's edge, so the
-/// thumb is whole and can be dragged at the end of the list (ticket 141).
-/// Put it beside the scroll area in a `relative()` parent and give the area
-/// `track_scroll(handle)`.
+/// corner: the kit's overlay scrollbar ([`super::scrollbar`]) laid over the
+/// area's trailing edge, with its track ending the curve's depth at the
+/// thumb's 3px inset above the window's edge, so the thumb is whole and can
+/// be dragged at the end of the list (ticket 141). Put it beside the scroll
+/// area in a `relative()` parent and give the area `track_scroll(handle)`.
 pub fn corner_scrollbar(
     handle: &gpui::ScrollHandle,
     window: &Window,
@@ -1075,9 +1098,12 @@ pub fn corner_scrollbar(
         .absolute()
         .top_0()
         .right_0()
-        .bottom(corner_depth(px(4.0), window, cx))
-        .w(px(16.0))
-        .child(gpui_component::scroll::Scrollbar::vertical(handle))
+        .bottom(corner_depth(px(super::scrollbar::THIN_INSET), window, cx))
+        .w(px(super::scrollbar::STRIP))
+        .child(super::scrollbar::Scrollbar::vertical(
+            "corner-scrollbar",
+            handle,
+        ))
 }
 
 /// Paints `child`, whose rows or items keep `inset` from its sides, so that

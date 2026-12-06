@@ -1126,6 +1126,83 @@ pub fn fallback_look(dark: bool) -> &'static FallbackLook {
     if dark { &ADWAITA_DARK } else { &ADWAITA_LIGHT }
 }
 
+/// How the theme colours GTK 4's overlay scrollbar (ticket 332), read from
+/// GTK's own drawing of `scrollbar.vertical.overlay-indicator`'s nodes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarStyle {
+    /// The thumb's opacity as a fraction of the text colour's: at rest,
+    /// under the pointer, dragged (`alpha(currentColor, …)`).
+    pub thumb: [f32; 3],
+    /// The widened track's, the same way.
+    pub track: f32,
+    /// The outline around the thumb, at rest and widened, as drawn.
+    pub outline: [Color; 2],
+}
+
+impl ScrollbarStyle {
+    /// The opacity GTK gives a thumb whose node drew `alpha` (0 to 1) with
+    /// a text colour of opacity `text`, as a fraction of the text colour's.
+    pub fn fraction(alpha: f32, text: f32) -> f32 {
+        if text <= 0.0 {
+            0.0
+        } else {
+            (alpha / text).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// libadwaita 1.5's overlay scrollbar (`base.css`: the slider at
+/// `alpha(currentColor, 0.2)`, `0.4` hovered, `0.6` active; the hovered
+/// trough at `0.1`; the outline `alpha(@scrollbar_outline_color, 0.35)`, and
+/// `0.6` hovered, with the outline colour white in light and
+/// `rgba(0, 0, 0, 0.5)` in dark), for when GTK cannot be asked.
+pub const ADWAITA_LIGHT_SCROLLBAR: ScrollbarStyle = ScrollbarStyle {
+    thumb: [0.2, 0.4, 0.6],
+    track: 0.1,
+    outline: [
+        Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.35,
+        },
+        Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.6,
+        },
+    ],
+};
+
+/// libadwaita 1.5's overlay scrollbar in dark.
+pub const ADWAITA_DARK_SCROLLBAR: ScrollbarStyle = ScrollbarStyle {
+    thumb: [0.2, 0.4, 0.6],
+    track: 0.1,
+    outline: [
+        Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5 * 0.35,
+        },
+        Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5 * 0.6,
+        },
+    ],
+};
+
+pub fn fallback_scrollbar(dark: bool) -> ScrollbarStyle {
+    if dark {
+        ADWAITA_DARK_SCROLLBAR
+    } else {
+        ADWAITA_LIGHT_SCROLLBAR
+    }
+}
+
 /// Why the frame is not drawn by GTK.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FallbackReason {
