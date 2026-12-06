@@ -135,7 +135,7 @@ schema fixture，不列入正式 release matrix。
 檢查，第一次發佈在 v0.2.9。從這一版起每個 release 有九個套件、36 個 `.deb` 與
 36 個 `.deb.sha256`，加上 `LICENSE` 與 `third-party-licenses.md` 共 74 個 assets。以下各 release 的數字描述的是當時發佈的內容，不隨之改寫。
 
-ticket 325 加了第十一個套件 `better-boot-splash`（ADR 0048）：Better OS 的
+ticket 325 加了第十二個套件 `better-boot-splash`（ADR 0048）：Better OS 的
 plymouth 開機畫面，是 two-step 佈景檔、GRUB 底色檔和 65 張 PNG，沒有執行檔。
 佈景檔與圖檔由 `crates/boot-splash-art` 在 `build-deb.sh` 裡依 `packaging/boot-splash/directions/DEFAULT`
 指定的設計方向產生，repository 不放 PNG。內容與架構無關，但仍和
@@ -147,8 +147,8 @@ prerm 移除，並在選中的佈景改變時，於 transient system unit 裡重
 initramfs。`Depends` 是 `plymouth, plymouth-label, initramfs-tools`。
 `verify-deb.sh` 檢查它只裝佈景檔、圖檔與授權檔、七個 mode 的 `UseEndAnimation=false` 與
 maintainer scripts；`packaging/boot-splash/container/run.sh` 在 CI 的容器裡
-實際安裝、移除並讀每個 initramfs。第一個帶它的 release 有 44 個 `.deb`、44 個
-`.deb.sha256`，共 90 個 assets。
+實際安裝、移除並讀每個 initramfs。第一個同時帶它與 `better-os-session` 的
+release 有 46 個 `.deb`、46 個 `.deb.sha256`，共 94 個 assets。
 
 ticket 106 加了第十個套件 `better-shell-adapter`：Better OS 共用的 GNOME Shell
 擴充（ADR 0018），只有三個檔案、沒有執行檔，不是 catalog 裡的元件，沒有
@@ -162,6 +162,18 @@ asset 名稱），和 checksum 一樣在 release 公開、重新下載驗證後�
 Manager 的應用程式內更新就會透過特權服務，在同一個 apt 交易裡一起安裝 adapter
 （ADR 0018）。下一個帶它的 release 會有 40 個
 `.deb`、40 個 `.deb.sha256`，共 82 個 assets。
+
+ticket 203 加了第十一個套件 `better-os-session`：Better OS 工作階段的啟動程式
+（`/usr/libexec/better-os/session/start`）、GDM 列出的工作階段檔、systemd user
+target 與 COSMIC daemon、Fcitx 5 的 unit、dconf profile、portal 設定，以及工作
+階段給 COSMIC 設定的預設值。它只給 Ubuntu 24.04 底的系統（ADR 0038：System76
+給 22.04 的合成器是 2025 年 1 月的 alpha），所以 `build-deb.sh` 與
+`verify-deb.sh` 在 `ubuntu-22.04` target 不建也不檢查它，CI 只在 24.04 的兩個
+job 要求它。它 `Depends` 那 14 個來自 System76 來源的套件，那個來源由
+`manager-daemon` 加上（ticket 204），所以沒有那個來源時 `apt install ./` 它會因
+相依套件找不到而失敗，這是預期的。帶它的第一個 release 會有 42 個 `.deb`
+（24.04 兩種架構各多一個）、42 個 `.deb.sha256`，共 86 個 assets。`install.sh`
+不裝它。
 
 第一個 release 發布於
 [`v0.1.0`](https://github.com/TimLai666/better-os/releases/tag/v0.1.0)，由
