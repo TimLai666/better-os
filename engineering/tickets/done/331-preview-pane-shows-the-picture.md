@@ -68,3 +68,23 @@ and the grid's thumbnails were.
 - Whether HEIC should ever be decoded in process (HEVC is patent-encumbered
   and its decoders are C; the language rule and the copyleft review would
   both need a decision). The out-of-process thumbnailer is what ships.
+
+## Notes
+
+- Before: every picture showed its information only (the `v0.2.17` pane
+  dropped the decoded pixels). HEIC, AVIF, RAW, TIFF and WebP were not even
+  decoded by the pane's provider; SVG and ICO only by the large window.
+- After, in a sandbox on a private sway with fixture pictures
+  (`better-os-evidence/preview-pane/`, scale 1 and 2, light and dark,
+  English and zh-TW): a 12-megapixel phone JPEG stored on its side is shown
+  upright (3024 × 4032), a 2880 × 1800 PNG screenshot, WebP, TIFF, BMP, ICO,
+  SVG, an animated GIF's first frame, a real AVIF written with the system's
+  libheif and decoded by the installed `heif-thumbnailer`, the waiting box,
+  and a broken HEIC saying it could not be read. A truncated JPEG shows the
+  part that decoded, as the decoder gives it.
+- Not seen on a desktop: a real HEVC `.heic` and a real camera RAW (no
+  encoder or sample on this machine; the path is tested with a stand-in
+  thumbnailer, and the AVIF went through the real `heif-thumbnailer`), a
+  real remote folder whose server went away (tested with a provider that
+  never answers and one that sleeps past the stuck threshold), and the
+  "not available" box without an installed thumbnailer (asserted by test).
