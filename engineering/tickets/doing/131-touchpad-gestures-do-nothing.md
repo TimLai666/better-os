@@ -268,13 +268,18 @@ for three minutes while the owner swiped; nothing was written or called):
 - **Direction is the axis that moved most.** `advance` used to arm the first
   candidate in the preset's order past the arming point and never decide
   again, so a swipe left whose first units also went up armed the overview
-  (first in the order) and could not commit. It now arms the candidate the
-  motion went furthest towards on that frame, as GNOME's swipe tracker picks
-  its orientation from the larger of the two cumulative deltas
-  (`swipeTracker.js` lines 158-165), ties going to the definition order
+  (first in the order) and could not commit. It now decides a swipe's axis
+  first on raw units, `|dx| > |dy|` (45°), as GNOME's swipe tracker picks its
+  orientation (`swipeTracker.js` lines 158-165), then arms the candidate the
+  motion went furthest towards, ties going to the definition order
   (`a_diagonal_wobble_at_the_start_arms_the_axis_that_moved_most` fails on
-  the old rule). A motion mostly towards a gesture that is cooling down arms
-  nothing else on the way.
+  the old rule). The second review found the first version compared
+  progress, whose vertical denominator is shorter, so anything steeper than
+  37° went vertical (`a_start_at_forty_degrees_is_still_a_swipe_across`). A
+  motion mostly towards a gesture that is cooling down arms nothing else on
+  the way, and the thumb family is decided from every gesture for the
+  count, cooling or not, so a thumb gesture that just fired keeps its touch
+  (`a_cooling_thumb_gesture_does_not_hand_its_touch_to_the_four_finger_swipes`).
 - **A quick flick commits on its speed, as GNOME's does.** GNOME 46
   (`swipeTracker.js`): `EVENT_HISTORY_THRESHOLD_MS = 150` (line 18) and
   `VELOCITY_THRESHOLD_TOUCHPAD = 0.6` (line 25); each update appends its
@@ -285,28 +290,44 @@ for three minutes while the owner swiped; nothing was written or called):
   74-88), signed. At 0.6 or more, `_getEndProgress` (lines 670-700) projects
   the motion: onwards commits whatever the length
   (`_findPointForProjection`, lines 619-628), back returns towards the
-  start. Both recognizers now take the same two outcomes at release, after
-  the gesture armed (or, in `launcher-platform`, got under way): moving on
-  at the commit speed commits whatever its progress, moving back at it
-  cancels wherever it got to, slower is the value at release.
-  `touchpad-gestures` measures it from the contacts' centre over the frames
-  in the 150 ms before the lift, with the commit speed GNOME's 0.6 units per
-  ms over `EventScale`'s pad (0.6 / 972 and 0.6 / 729 of the pad per ms);
-  a swipe's end, which carries no motion, is no longer sent as a frame, so
-  the speed is measured to the last update as GNOME's is.
-  `launcher-platform` measures progress per ms over the same window, with a
-  default of 0.6 / 175 (the whole swipe across in units). One difference from GNOME, on
-  purpose: when nothing is as recent as the window (the fingers stopped
-  longer than 150 ms before lifting), GNOME's `splice(0, -1)` trims nothing
-  and the old motion still counts; here it leaves no speed. Tests:
+  start. `touchpad-gestures` takes two outcomes at release for an armed
+  swipe: moving on at the commit speed commits whatever its progress;
+  moving back at it cancels wherever it got to, a deliberate simplification
+  stricter than GNOME, which projects the motion back (by about 0.2 of a
+  swipe at the threshold) and takes the nearest snap point; slower is the
+  value at release. It measures the speed from the contacts' centre over
+  the frames in the 150 ms before the lift (at most 256 of them, so frames
+  that share one time cannot grow the history), with the commit speed
+  GNOME's 0.6 units per ms over `EventScale`'s pad (0.6 / 972 and 0.6 / 729
+  of the pad per ms); a swipe's end, which carries no motion, is no longer
+  sent as a frame, so the speed is measured to the last update as GNOME's
+  is. Only swipes have the speed rule, as only GNOME's swipe tracker does.
+  `launcher-platform`'s recognizer decides its gesture, a pinch, by the
+  value at release as before, which is how `touchpad-gestures` decides a
+  pinch, so the two agree (the first version of this review added a speed
+  rule there too, with no arming distance and for a pinch; the second
+  review took it out, and `a_quick_tiny_pinch_opens_nothing` holds it). One
+  difference from GNOME, on purpose: when nothing is as recent as the
+  window (the fingers stopped longer than 150 ms before lifting), GNOME's
+  `splice(0, -1)` trims nothing and the old motion still counts; here it
+  leaves no speed. Tests:
   `a_quick_short_flick_commits_by_speed_and_a_slow_one_does_not`,
   `a_quick_flick_back_cancels_even_past_the_threshold`,
-  `a_quick_short_flick_commits_by_speed`,
-  `the_release_speed_decides_a_quick_flick_either_way` (launcher), and
+  `a_quick_short_flick_commits_by_speed`, and
   `a_quick_flick_commits_by_speed_and_the_journal_says_so`, whose line ends
   "was released moving on at 4.2 times the commit speed: committed by
   speed". A slow partial gesture in Test gestures mode is now made at 100 ms
   a step, because a quick one that short commits.
+- **The compositor's clock wraps.** `extension.js` lines 226 and 240 send
+  `event.get_time()`, Clutter's 32-bit count of milliseconds, which wraps to
+  zero after about 49.7 days of uptime. The recognizer drops a frame older
+  than the one before it, so after the wrap it would have dropped every
+  frame and gestures would have stopped, silently, on a long-running
+  machine. `ingest::EventRecognizer` now carries the time across the wrap
+  (a jump back of more than half the range is a wrap; a late event from
+  before it keeps its own epoch and is dropped as reordered), so the
+  extension and the wire are unchanged
+  (`gestures_survive_the_compositor_clock_wrapping`).
 - **Checked against the owner's swipes, as far as the data allows.** The
   per-event capture of 2026-11-22 did not survive a reboot of the scratch
   directory; only the totals in the table above did. They were accelerated.

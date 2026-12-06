@@ -24,8 +24,11 @@
 //! fingers lifted cancels; it does not commit. A swipe released still moving
 //! at the commit speed is decided by that motion instead, as GNOME 46 decides
 //! its own (ticket 131, [`velocity`]): onwards commits whatever its length,
-//! back cancels. This is the same rule `launcher-platform`'s recognizer
-//! applies, and the two must agree because they are two halves of one
+//! back cancels. Only a swipe has the speed rule, because GNOME has it only
+//! in its swipe tracker; a pinch, a spread, a rotate, a hold and a tap are
+//! decided by the value at release alone. `launcher-platform`'s recognizer
+//! decides its gesture, a pinch, the same way (value at release, no speed
+//! rule), and the two must agree because they are two halves of one
 //! interaction.
 //!
 //! **A contact count is never a weaker version of another one.** Changing the
@@ -155,6 +158,11 @@ pub struct RecognizerScale {
     pub swipe_arm_progress_x: f32,
     /// The same for a swipe up or down.
     pub swipe_arm_progress_y: f32,
+    /// How many of the frame source's own units the pad is across and down
+    /// it: what makes motion across and motion up or down comparable when a
+    /// swipe's axis is decided, as GNOME compares raw units (ticket 131).
+    pub swipe_units_per_pad_x: f32,
+    pub swipe_units_per_pad_y: f32,
     /// The speed, in fractions of the pad per millisecond, at which an armed
     /// swipe across commits when it is released whatever its length, and at
     /// which one moving back cancels whatever its length (ticket 131,
@@ -181,10 +189,16 @@ pub struct RecognizerScale {
 /// projecting its motion: a flick of at least 0.6 forward commits whatever
 /// its length (`_findPointForProjection`, lines 619-628, moves on from the
 /// starting point), and one of at least 0.6 back is projected back towards
-/// where it started. This recognizer takes the same two outcomes: forward
-/// at the commit speed commits, back at it cancels, slower is the value at
-/// release. One difference: when nothing in the history is as recent as the
-/// window (the fingers stopped for longer before lifting), GNOME's
+/// where it started. This recognizer takes two outcomes from it: forward at
+/// the commit speed commits, back at it cancels, slower is the value at
+/// release. The cancel is a deliberate, stricter simplification: GNOME
+/// projects a fast backward motion (by about 0.2 of a swipe at the
+/// threshold speed) and takes the nearest snap point, so a swipe far past
+/// half that is flicked back gently can still commit there; here any swipe
+/// released moving back at the commit speed cancels, because a hand that
+/// moves back fast at the end has changed its mind. Another difference: when
+/// nothing in the history is as recent as the window (the fingers stopped
+/// for longer before lifting), GNOME's
 /// `findIndex` returns -1 and `splice(0, -1)` trims nothing, so the old
 /// motion still counts; here a stop that long leaves no speed, and the value
 /// at release decides.
@@ -220,6 +234,8 @@ impl Default for RecognizerScale {
             arm_progress: 0.10,
             swipe_arm_progress_x: activation * SWIPE_ARM_UNITS_X / SWIPE_COMMIT_UNITS_X,
             swipe_arm_progress_y: activation * SWIPE_ARM_UNITS_Y / SWIPE_COMMIT_UNITS_Y,
+            swipe_units_per_pad_x: pad_x,
+            swipe_units_per_pad_y: pad_y,
             swipe_commit_speed_x: velocity::GNOME_46_COMMIT_UNITS_PER_MS / pad_x,
             swipe_commit_speed_y: velocity::GNOME_46_COMMIT_UNITS_PER_MS / pad_y,
             velocity_window_ms: velocity::GNOME_46_WINDOW_MS,
@@ -528,12 +544,33 @@ impl Recognizer {
     fn remember(&mut self, frame: &TouchFrame) {
         self.history.push_back((frame.at_ms, frame.centroid()));
         self.trim_history(frame.at_ms);
+        // Frames that all carry the same time are never trimmed by it: keep
+        // at most a fixed number, the newest. 150 ms of a 1 kHz source is
+        // well inside it.
+        while self.history.len() > Self::HISTORY_CAPACITY {
+            self.history.pop_front();
+        }
     }
+
+    /// The most frames the release speed is ever measured over.
+    const HISTORY_CAPACITY: usize = 256;
 
     fn trim_history(&mut self, at_ms: u64) {
         let oldest = at_ms.saturating_sub(self.scale.velocity_window_ms);
         while self.history.front().is_some_and(|(at, _)| *at < oldest) {
             self.history.pop_front();
+        }
+    }
+
+    /// Whether this gesture can arm when the motion so far is mostly across
+    /// (`across`) or mostly up or down: a swipe only on its own axis, any
+    /// other shape either way.
+    fn on_axis(&self, index: usize, across: bool) -> bool {
+        let gesture = &self.definitions[index];
+        match (gesture.shape, gesture.direction) {
+            (GestureShape::Swipe, Some(Direction::Left | Direction::Right)) => across,
+            (GestureShape::Swipe, Some(Direction::Up | Direction::Down)) => !across,
+            _ => true,
         }
     }
 
@@ -700,23 +737,18 @@ impl Recognizer {
         // A labelled thumb decides which family of same-count gestures is even
         // considered. Thumb-and-three and four-fingers are both four contacts,
         // and they must not be able to trigger each other.
-        let with_thumb: Vec<usize> = matching
+        // The family is decided from every gesture for the count, cooling
+        // down or not: a thumb gesture that just fired must not hand its
+        // touch to the four-finger family (review of ticket 131).
+        let thumb_family = has_thumb
+            && for_count
+                .iter()
+                .any(|index| self.definitions[*index].thumb_required);
+        self.candidates = matching
             .iter()
             .copied()
-            .filter(|index| self.definitions[*index].thumb_required)
+            .filter(|index| self.definitions[*index].thumb_required == thumb_family)
             .collect();
-        let without_thumb: Vec<usize> = matching
-            .iter()
-            .copied()
-            .filter(|index| !self.definitions[*index].thumb_required)
-            .collect();
-
-        let thumb_family = has_thumb && !with_thumb.is_empty();
-        self.candidates = if thumb_family {
-            with_thumb
-        } else {
-            without_thumb
-        };
         // The same family's gestures that only their cooldown kept out.
         self.cooling = for_count
             .iter()
@@ -765,22 +797,39 @@ impl Recognizer {
             // first in definition order, so floating-point noise decides
             // nothing. The nearest candidate, and the nearest of those that
             // were cooling down, are kept for the journal.
+            //
+            // A swipe's axis is decided first, on raw units as GNOME decides
+            // it (`swipeTracker.js` lines 158-165: `|cdx| > |cdy|`, so 45°):
+            // a swipe on the other axis is not a candidate on this frame.
+            // Comparing progress instead would tip anything steeper than
+            // 37° to vertical, because a vertical swipe is shorter.
+            let across = {
+                let (x, y) = frame.centroid();
+                let dx = (x - origin.centroid.0) * self.scale.swipe_units_per_pad_x;
+                let dy = (y - origin.centroid.1) * self.scale.swipe_units_per_pad_y;
+                dx.abs() > dy.abs()
+            };
             let mut furthest: Option<(usize, f32)> = None;
             for index in self.candidates.clone() {
                 let progress = self.progress_of(index, &origin, frame);
+                if self.closest.is_none_or(|(_, best)| progress > best) {
+                    self.closest = Some((index, progress));
+                }
+                let progress = if self.on_axis(index, across) {
+                    progress
+                } else {
+                    0.0
+                };
                 if furthest.is_none_or(|(_, best)| progress > best) {
                     furthest = Some((index, progress));
                 }
             }
-            if let Some((index, progress)) = furthest
-                && self.closest.is_none_or(|(_, best)| progress > best)
-            {
-                self.closest = Some((index, progress));
-            }
             let mut cooling_now = 0.0_f32;
             for index in self.cooling.clone() {
                 let progress = self.progress_of(index, &origin, frame);
-                cooling_now = cooling_now.max(progress);
+                if self.on_axis(index, across) {
+                    cooling_now = cooling_now.max(progress);
+                }
                 if self.closest_cooling.is_none_or(|(_, best)| progress > best) {
                     self.closest_cooling = Some((index, progress));
                 }
@@ -1477,18 +1526,78 @@ mod tests {
         let mut recognizer = preset_recognizer();
         // Past the activation threshold, then reversed to a third of the way,
         // which is still above the cancellation threshold, then released.
-        let frames = synthetic::lift(synthetic::perform_and_reverse(
-            &gesture("overview"),
-            0.9,
-            0.35,
-            RecognizerScale::default(),
-        ));
-        let events = recognizer.replay(&frames);
+        // Slowly, 100 ms a step both ways, so it is the value at release
+        // that cancels it and not the speed rule's flick back.
+        let scale = RecognizerScale::default();
+        let overview = gesture("overview");
+        let mut frames = synthetic::travel(&overview, 0.0, 0.9, scale, 8, 100);
+        let last = frames.last().map(|frame| frame.at_ms).unwrap_or_default();
+        let mut back = synthetic::travel(&overview, 0.9, 0.35, scale, 8, 100);
+        back.remove(0);
+        for frame in &mut back {
+            frame.at_ms += last;
+        }
+        frames.extend(back);
+        let events = recognizer.replay(&synthetic::lift(frames));
         assert!(
             kinds(&events).contains(&GestureEventKind::ThresholdCrossed),
             "the gesture never got far enough to be worth cancelling"
         );
         assert_eq!(kinds(&events).last(), Some(&GestureEventKind::Cancel));
+        assert!(
+            matches!(
+                recognizer.last_outcome(),
+                Some(TouchOutcome::ReleasedShort { speed: Some(speed), .. })
+                    if speed.abs() < 0.5
+            ),
+            "{:?}",
+            recognizer.last_outcome()
+        );
+    }
+
+    /// Review of ticket 131: a thumb gesture that is cooling down keeps its
+    /// touch in its own family. The touch neither falls through to the
+    /// four-finger swipes nor reads as anything but the cooldown.
+    #[test]
+    fn a_cooling_thumb_gesture_does_not_hand_its_touch_to_the_four_finger_swipes() {
+        let scale = RecognizerScale::default();
+        let launcher = gesture("launcher");
+        let overview = gesture("overview");
+        let mut recognizer = Recognizer::new(vec![launcher.clone(), overview.clone()]);
+        let first = synthetic::complete(&launcher, scale);
+        let ended_at = first.last().unwrap().at_ms;
+        assert_eq!(completed(&recognizer.replay(&first)), vec!["launcher"]);
+
+        // Inside the launcher's cooldown, thumb and three fingers swipe up.
+        let mut thumb_swipe = overview;
+        thumb_swipe.thumb_required = true;
+        let events = recognizer.replay(&synthetic::after(
+            synthetic::complete(&thumb_swipe, scale),
+            ended_at + 10,
+        ));
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            recognizer.last_outcome(),
+            Some(&TouchOutcome::InCooldown {
+                contacts: 4,
+                gesture: None
+            })
+        );
+    }
+
+    /// Review of ticket 131: frames that all carry the same time are never
+    /// trimmed out of the velocity window by it, so the window keeps a fixed
+    /// most.
+    #[test]
+    fn the_velocity_history_has_a_fixed_most_whatever_the_timestamps() {
+        let scale = RecognizerScale::default();
+        let overview = gesture("overview");
+        let mut recognizer = preset_recognizer();
+        let still = synthetic::travel(&overview, 0.0, 0.0, scale, 1, 1)[0].clone();
+        for _ in 0..10_000 {
+            recognizer.observe(&TouchFrame::new(5, still.contacts.clone()));
+        }
+        assert!(recognizer.history.len() <= Recognizer::HISTORY_CAPACITY);
     }
 
     #[test]

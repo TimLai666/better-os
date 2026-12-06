@@ -613,13 +613,19 @@ GUI or dependency compiles when the relevant command was not executed.
   that worked for the owner on 0.2.17 still works: estimated from the
   recorded accelerated totals, the slowest that worked were about 139 and
   150 units and the one that did nothing about 89. Arming is kept apart, at
-  about 33 and 25 units (`SWIPE_ARM_UNITS_X`/`_Y`), and a swipe arms the
-  direction that moved most, as GNOME decides its own. As GNOME does (0.6
-  units per ms over the 150 ms before the release), a swipe released moving
-  on at that speed commits whatever its length and one released moving back
-  at it cancels wherever it got to; `launcher-platform`'s recognizer has the
-  same rule, and the two must agree (`touchpad_gestures::recognizer::
-  velocity`, ticket 131). None of it has been measured against a hand; the
+  about 33 and 25 units (`SWIPE_ARM_UNITS_X`/`_Y`), and a swipe's axis is
+  decided on raw units, `|dx| > |dy|`, as GNOME decides its own. As GNOME
+  does (0.6 units per ms over the 150 ms before the release), an armed swipe
+  released moving on at that speed commits whatever its length; one released
+  moving back at it cancels wherever it got to, a deliberate simplification
+  stricter than GNOME, which projects the motion back and takes the nearest
+  snap point (`touchpad_gestures::recognizer::velocity`, ticket 131). Only
+  swipes have the speed rule, as only GNOME's swipe tracker does; a pinch is
+  decided by the value at release, in `touchpad-gestures` and in
+  `launcher-platform`'s recognizer alike, and the two must agree. Clutter's
+  event time is a 32-bit millisecond count that wraps after about 49.7
+  days; `ingest::EventRecognizer` carries it across the wrap. None of it has
+  been measured against a hand; the
   next release's journal is to confirm it: its "gesture ended" lines carry
   the travel in units, the progress reached, the threshold needed and the
   release speed.

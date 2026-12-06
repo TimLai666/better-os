@@ -336,7 +336,15 @@ pub struct EventRecognizer {
     events: EventScale,
     live: Option<Live>,
     last: Option<GestureSummary>,
+    /// The compositor's last timestamp as it arrived, and how many times it
+    /// has wrapped: see [`Self::unwrap_time`].
+    last_wire_ms: Option<u64>,
+    wraps: u64,
 }
+
+/// A compositor timestamp is a 32-bit count of milliseconds (Clutter's
+/// `event.get_time()`), so it wraps to zero after about 49.7 days of uptime.
+const WIRE_TIME_RANGE: u64 = 1 << 32;
 
 impl EventRecognizer {
     pub fn new(definitions: Vec<GestureDefinition>) -> Self {
@@ -358,7 +366,10 @@ impl EventRecognizer {
         let speed = crate::recognizer::velocity::GNOME_46_COMMIT_UNITS_PER_MS;
         scale.swipe_commit_speed_x = speed / events.swipe_pad_units_x;
         scale.swipe_commit_speed_y = speed / events.swipe_pad_units_y;
-        // And the arming distance in units, whatever the pad's size.
+        // How many units the pad is, for deciding a swipe's axis on raw
+        // units; and the arming distance in units, whatever the pad's size.
+        scale.swipe_units_per_pad_x = events.swipe_pad_units_x;
+        scale.swipe_units_per_pad_y = events.swipe_pad_units_y;
         scale.swipe_arm_progress_x =
             SWIPE_ARM_UNITS_X / (events.swipe_pad_units_x * scale.swipe_travel);
         scale.swipe_arm_progress_y =
@@ -369,7 +380,35 @@ impl EventRecognizer {
             events,
             live: None,
             last: None,
+            last_wire_ms: None,
+            wraps: 0,
         }
+    }
+
+    /// The event's time on a scale that never goes backwards when the
+    /// compositor's 32-bit millisecond clock wraps (ticket 131 review).
+    ///
+    /// Without this, every frame after the wrap is older than the last one
+    /// and the recognizer drops it as out of order: gestures would stop on a
+    /// machine that has been up for 49.7 days. A jump back of more than half
+    /// the range is a wrap; a smaller one is a real reordering and is left
+    /// for the recognizer to count and drop. A time beyond 32 bits is not
+    /// from that clock and is taken as it is.
+    fn unwrap_time(&mut self, wire_ms: u64) -> u64 {
+        if wire_ms >= WIRE_TIME_RANGE {
+            return wire_ms;
+        }
+        if let Some(last) = self.last_wire_ms {
+            if wire_ms < last && last - wire_ms > WIRE_TIME_RANGE / 2 {
+                self.wraps += 1;
+            } else if wire_ms > last && wire_ms - last > WIRE_TIME_RANGE / 2 && self.wraps > 0 {
+                // A late event from before the wrap: its own epoch, and the
+                // recognizer drops it as out of order.
+                return wire_ms + (self.wraps - 1) * WIRE_TIME_RANGE;
+            }
+        }
+        self.last_wire_ms = Some(wire_ms);
+        wire_ms + self.wraps * WIRE_TIME_RANGE
     }
 
     pub fn recognizer(&self) -> &Recognizer {
@@ -417,6 +456,10 @@ impl EventRecognizer {
 
     /// Applies one compositor event and returns what the recognizer made of it.
     pub fn observe(&mut self, event: &CompositorGesture) -> Vec<GestureEvent> {
+        let event = &CompositorGesture {
+            at_ms: self.unwrap_time(event.at_ms),
+            ..*event
+        };
         match event.phase {
             CompositorPhase::Begin => {
                 let thumb = assumes_thumb(&self.definitions, event.kind, event.fingers);
@@ -837,6 +880,70 @@ mod tests {
             recognizer.take_ended().and_then(|ended| ended.outcome),
             Some(TouchOutcome::FlickedBack { progress, .. }) if progress > 0.6
         ));
+    }
+
+    /// Review of ticket 131: the axis is decided on raw units, as GNOME's
+    /// `|cdx| > |cdy|` does (45°), not on progress, whose vertical
+    /// denominator is shorter. A start of 30 left and 25 up (about 40° from
+    /// horizontal) is a swipe to the left; compared by progress it armed the
+    /// overview (25 / 131 up against 30 / 175 across) and ended short.
+    #[test]
+    fn a_start_at_forty_degrees_is_still_a_swipe_across() {
+        let mut stream = vec![
+            CompositorGesture::swipe(CompositorPhase::Begin, 4, 0.0, 0.0, 0),
+            CompositorGesture::swipe(CompositorPhase::Update, 4, -30.0, -25.0, 16),
+        ];
+        for step in 2..=19u64 {
+            stream.push(CompositorGesture::swipe(
+                CompositorPhase::Update,
+                4,
+                -10.0,
+                0.0,
+                step * 16,
+            ));
+        }
+        stream.push(CompositorGesture::swipe(
+            CompositorPhase::End,
+            4,
+            0.0,
+            0.0,
+            20 * 16,
+        ));
+        let mut recognizer = preset();
+        assert_eq!(
+            completed(&replay(&mut recognizer, &stream)),
+            vec!["workspace-next"]
+        );
+    }
+
+    /// Review of ticket 131: Clutter's event time is a 32-bit millisecond
+    /// count that wraps after about 49.7 days of uptime. A gesture that
+    /// straddles the wrap, and the ones after it, are still recognized
+    /// rather than dropped as out of order.
+    #[test]
+    fn gestures_survive_the_compositor_clock_wrapping() {
+        let before = u64::from(u32::MAX) - 40;
+        let mut recognizer = preset();
+        // Straddles the wrap: begins 40 ms before it, ends after it.
+        let stream: Vec<CompositorGesture> = swipe_up(0, whole_swipe_up(), 8)
+            .into_iter()
+            .map(|event| CompositorGesture {
+                at_ms: (before + event.at_ms) % (1 << 32),
+                ..event
+            })
+            .collect();
+        assert!(stream.last().unwrap().at_ms < before, "the stream wraps");
+        assert_eq!(
+            completed(&replay(&mut recognizer, &stream)),
+            vec!["overview"]
+        );
+        // And one entirely after it, well outside the cooldown.
+        let after = swipe_up(2_000, whole_swipe_up(), 8);
+        assert_eq!(
+            completed(&replay(&mut recognizer, &after)),
+            vec!["overview"]
+        );
+        assert_eq!(recognizer.recognizer().health().reordered, 0);
     }
 
     /// Ticket 131: a swipe to the left whose first few units wobble up and to

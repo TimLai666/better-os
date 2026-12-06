@@ -7,11 +7,8 @@
 //!
 //! - an adapter produces [`GestureSample`]s and describes itself
 //!   ([`AdapterDescription`]);
-//! - a [`GestureRecognizer`] applies the threshold, release-speed, and
-//!   cooldown policy and produces [`GestureOutcome`]s the overlay can act on.
-//!   Its release rule is `touchpad-gestures`' recognizer's, and the two must
-//!   agree: the value at release decides, except that a gesture still moving
-//!   at the commit speed commits onwards or cancels back (ticket 131);
+//! - a [`GestureRecognizer`] applies the threshold and cooldown policy and
+//!   produces [`GestureOutcome`]s the overlay can act on;
 //! - the only adapter in this build is [`MockGestureAdapter`].
 //!
 //! Two rules make this boundary worth having.
@@ -101,14 +98,6 @@ pub struct GestureThresholds {
     /// How many fingers the gesture requires. Samples with any other count are
     /// ignored rather than treated as a weaker version of the gesture.
     pub fingers: u8,
-    /// The speed, in progress per millisecond, at which a gesture under way
-    /// that is released moving onwards commits whatever its progress, and
-    /// one released moving back cancels whatever its progress (ticket 131).
-    /// `touchpad-gestures`' recognizer applies the same rule, GNOME 46's own
-    /// for a touchpad swipe, and the two must agree.
-    pub commit_speed: f32,
-    /// How far back from the release the speed is measured.
-    pub velocity_window: Duration,
 }
 
 impl Default for GestureThresholds {
@@ -122,13 +111,6 @@ impl Default for GestureThresholds {
             close_at: 0.6,
             cooldown: Duration::from_millis(350),
             fingers: 5,
-            // GNOME 46's 0.6 unaccelerated units per millisecond
-            // (`swipeTracker.js` line 25) over the 175 units that are a whole
-            // swipe across in `touchpad-gestures` (its slow commit of 105 at
-            // 0.6): the speed that commits a swipe there, in progress.
-            commit_speed: 0.6 / (105.0 / 0.6),
-            // GNOME's `EVENT_HISTORY_THRESHOLD_MS` (line 18).
-            velocity_window: Duration::from_millis(150),
         }
     }
 }
@@ -220,9 +202,6 @@ pub struct GestureRecognizer {
     /// reversing cancels rather than commits.
     peak: Option<f32>,
     last_commit: Option<Instant>,
-    /// The progress, by time, over the last velocity window of the gesture
-    /// under way: what the release speed is measured from.
-    history: VecDeque<(Instant, f32)>,
 }
 
 impl GestureRecognizer {
@@ -231,37 +210,7 @@ impl GestureRecognizer {
             thresholds,
             peak: None,
             last_commit: None,
-            history: VecDeque::new(),
         }
-    }
-
-    fn trim_history(&mut self, now: Instant) {
-        let window = self.thresholds.velocity_window;
-        while self
-            .history
-            .front()
-            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > window)
-        {
-            self.history.pop_front();
-        }
-    }
-
-    /// The speed at release in progress per millisecond, onwards positive,
-    /// measured as GNOME measures a swipe's: over the samples in the window
-    /// before the release, first to last, and zero with fewer than two or no
-    /// time between them.
-    fn release_speed(&mut self, now: Instant) -> f32 {
-        self.trim_history(now);
-        let (Some((first_at, first)), Some((last_at, last))) =
-            (self.history.front().copied(), self.history.back().copied())
-        else {
-            return 0.0;
-        };
-        let elapsed = last_at.saturating_duration_since(first_at).as_secs_f32() * 1000.0;
-        if elapsed <= 0.0 {
-            return 0.0;
-        }
-        (last - first) / elapsed
     }
 
     pub fn thresholds(&self) -> &GestureThresholds {
@@ -287,7 +236,6 @@ impl GestureRecognizer {
     ) -> GestureOutcome {
         if sample.fingers != self.thresholds.fingers {
             self.peak = None;
-            self.history.clear();
             return GestureOutcome::Ignored;
         }
         // Inward opens, outward closes. A gesture in the direction that would
@@ -299,13 +247,11 @@ impl GestureRecognizer {
         );
         if !would_change {
             self.peak = None;
-            self.history.clear();
             return GestureOutcome::Ignored;
         }
 
         match sample.phase {
             GesturePhase::Cancel => {
-                self.history.clear();
                 let was_active = self.peak.take().is_some();
                 if was_active {
                     GestureOutcome::Cancelled
@@ -317,45 +263,30 @@ impl GestureRecognizer {
                 if self.in_cooldown(now) {
                     return GestureOutcome::Ignored;
                 }
-                if self.peak.is_none() {
-                    self.history.clear();
-                }
                 let peak = self.peak.get_or_insert(0.0);
                 *peak = peak.max(sample.progress);
-                self.history.push_back((now, sample.progress));
-                self.trim_history(now);
                 GestureOutcome::Progress(sample.progress)
             }
             GesturePhase::End => {
                 if self.in_cooldown(now) {
                     self.peak = None;
-                    self.history.clear();
                     return GestureOutcome::Ignored;
                 }
-                // A gesture under way that is still moving at the commit
-                // speed when the fingers lift is decided by that motion, as
-                // GNOME 46 decides a swipe: onwards commits whatever its
-                // progress, back cancels wherever it got to. Slower than
-                // that the release value decides, not the peak: reversing
-                // before letting go is how Issue #2 says an opening is
-                // cancelled, so a gesture that went far and came back must
-                // not commit. `touchpad-gestures`' recognizer has the same
-                // rule (ticket 131).
+                // The release value decides, not the peak. Reversing the
+                // gesture before letting go is how Issue #2 says an opening is
+                // cancelled, so a gesture that went far and came back must not
+                // commit. This launcher gesture is a pinch, and
+                // `touchpad-gestures` decides a pinch the same way: its speed
+                // rule (ticket 131, GNOME 46's) is for swipes only, because
+                // GNOME has it only in its swipe tracker. A quick, tiny pinch
+                // therefore opens nothing.
                 let reached = sample.progress;
-                let under_way = self.peak.take().is_some();
-                let speed = if under_way && self.thresholds.commit_speed > 0.0 {
-                    self.release_speed(now) / self.thresholds.commit_speed
-                } else {
-                    0.0
-                };
-                self.history.clear();
+                self.peak = None;
                 let threshold = match sample.direction {
                     GestureDirection::Inward => self.thresholds.open_at,
                     GestureDirection::Outward => self.thresholds.close_at,
                 };
-                if speed <= -1.0 {
-                    GestureOutcome::Cancelled
-                } else if reached >= threshold || speed >= 1.0 {
+                if reached >= threshold {
                     self.last_commit = Some(now);
                     match sample.direction {
                         GestureDirection::Inward => GestureOutcome::Open,
@@ -438,61 +369,29 @@ mod tests {
         );
     }
 
-    /// Runs one gesture: `(milliseconds after the start, progress)` samples,
-    /// the first a begin, and an end at `release`.
-    fn stroke(
-        recognizer: &mut GestureRecognizer,
-        start: Instant,
-        samples: &[(u64, f32)],
-        release: (u64, f32),
-    ) -> GestureOutcome {
-        for (index, (at, progress)) in samples.iter().enumerate() {
-            let phase = if index == 0 {
-                GesturePhase::Begin
-            } else {
-                GesturePhase::Update
-            };
-            recognizer.observe(
-                sample(phase, *progress),
-                OverlayVisibility::Hidden,
-                start + Duration::from_millis(*at),
-            );
-        }
-        recognizer.observe(
-            sample(GesturePhase::End, release.1),
-            OverlayVisibility::Hidden,
-            start + Duration::from_millis(release.0),
-        )
-    }
-
-    /// Ticket 131: the same speed rule as `touchpad-gestures`, GNOME 46's.
-    /// A quick short flick opens, a slow release at the same progress does
-    /// not, and a quick flick back cancels even past the threshold.
+    /// Ticket 131 review: a quick, tiny pinch released almost at once is an
+    /// accident, not an opening. Distance decides a pinch, here as in
+    /// `touchpad-gestures`; nothing is committed on speed.
     #[test]
-    fn the_release_speed_decides_a_quick_flick_either_way() {
-        let thresholds = GestureThresholds::default();
-        // 0.35 in 64 ms is about 1.6 times the commit speed.
-        let quick = [(0, 0.05), (16, 0.15), (32, 0.25), (48, 0.32), (64, 0.40)];
+    fn a_quick_tiny_pinch_opens_nothing() {
+        let mut recognizer = GestureRecognizer::default();
         let start = Instant::now();
-        let mut recognizer = GestureRecognizer::new(thresholds);
-        assert_eq!(
-            stroke(&mut recognizer, start, &quick, (70, 0.40)),
-            GestureOutcome::Open
+        recognizer.observe(
+            sample(GesturePhase::Begin, 0.0),
+            OverlayVisibility::Hidden,
+            start,
         );
-
-        // The same progress reached over two seconds, released still.
-        let slow = [(0, 0.05), (1_000, 0.25), (1_900, 0.39), (2_000, 0.40)];
-        let mut recognizer = GestureRecognizer::new(thresholds);
-        assert_eq!(
-            stroke(&mut recognizer, start, &slow, (2_010, 0.40)),
-            GestureOutcome::Cancelled
+        recognizer.observe(
+            sample(GesturePhase::Update, 0.02),
+            OverlayVisibility::Hidden,
+            start + Duration::from_millis(4),
         );
-
-        // Far past the threshold, then flicked back quickly.
-        let back = [(0, 0.2), (400, 0.9), (416, 0.85), (432, 0.78), (448, 0.70)];
-        let mut recognizer = GestureRecognizer::new(thresholds);
         assert_eq!(
-            stroke(&mut recognizer, start, &back, (450, 0.70)),
+            recognizer.observe(
+                sample(GesturePhase::End, 0.02),
+                OverlayVisibility::Hidden,
+                start + Duration::from_millis(5)
+            ),
             GestureOutcome::Cancelled
         );
     }
