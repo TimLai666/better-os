@@ -818,7 +818,13 @@ GUI or dependency compiles when the relevant command was not executed.
   Every installed thumbnailer, the grid's included, runs only in bubblewrap
   (`files_preview::sandbox`, gnome-desktop's binds and seccomp filter) and
   only from a root-owned `.thumbnailer` file; never add a path that runs one
-  outside it. Whether `better-files` recommends those thumbnailers is the
+  outside it. SVG is never parsed or drawn in a window's process: it goes to
+  the drawing helper (`files_preview::svg`, Better Files' own program with
+  `--better-files-draw-svg`, which both programs' `main` handle first), and
+  GPUI's loader is never handed an SVG. On stock Ubuntu 24.04 bubblewrap
+  cannot make the sandbox for Better Files (AppArmor's user-namespace
+  restriction, no profile); the pane says so, and shipping a profile like
+  Nautilus's is the owner's decision. Whether `better-files` recommends those thumbnailers is the
   owner's decision. No real HEIC or RAW file has been through it on this
   machine; the path is tested with a stand-in thumbnailer, and a real AVIF
   went through `heif-thumbnailer`.

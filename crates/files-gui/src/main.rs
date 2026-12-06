@@ -3,6 +3,11 @@
 use files_gui::launch::{HostProbe, Invocation, invocation, plan_start};
 
 fn main() {
+    // Drawing one SVG for the preview, out of process (ticket 331): nothing
+    // else of the program starts.
+    if let Some(code) = files_preview::svg::helper_main(&std::env::args_os().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let request = match invocation(&arguments) {
         Invocation::Open(request) => request,

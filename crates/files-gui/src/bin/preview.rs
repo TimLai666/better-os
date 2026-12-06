@@ -242,6 +242,19 @@ fn picture(
         return Content::Message(c.preview_unsupported_picture.into());
     };
     let limits = files_preview::PreviewLimits::default();
+    // The size limit first, as the pane's engine applies it: no decoder, and
+    // not GPUI's loader, sees a file over it.
+    if let Some(actual) = std::fs::metadata(path).ok().map(|meta| meta.len())
+        && actual > limits.max_source_bytes
+    {
+        return Content::Message(files_gui::preview::degrade_message(
+            &files_preview::DegradeReason::TooLarge {
+                limit: limits.max_source_bytes,
+                actual,
+            },
+            c,
+        ));
+    }
     if picture::window_draws_as_stored(path, kind, &limits) {
         return Content::Image(path.to_path_buf());
     }
@@ -1098,6 +1111,10 @@ impl Render for PreviewApp {
 }
 
 fn main() {
+    // Drawing one SVG out of process (ticket 331): nothing else starts.
+    if let Some(code) = files_preview::svg::helper_main(&std::env::args_os().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let Some(file) = std::env::args_os().nth(1).map(PathBuf::from) else {
         eprintln!("usage: better-files-preview <file>");
         std::process::exit(2);

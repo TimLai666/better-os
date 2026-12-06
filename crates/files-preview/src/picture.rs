@@ -268,9 +268,96 @@ pub fn window_draws_as_stored(path: &Path, kind: PictureKind, limits: &PreviewLi
     if u64::from(width) * u64::from(height) > limits.max_image_pixels {
         return false;
     }
+    // GPUI decodes every frame of an animation at full size and keeps them
+    // all: the whole animation must fit what one decode may allocate.
+    let frames = match format {
+        ImageFormat::Gif | ImageFormat::WebP => match animation_frames(path, format) {
+            Some(frames) => frames,
+            None => return false,
+        },
+        _ => 1,
+    };
+    if u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4)
+        .saturating_mul(frames)
+        > limits.max_decode_bytes
+    {
+        return false;
+    }
     decoder
         .orientation()
         .is_ok_and(|orientation| orientation == image::metadata::Orientation::NoTransforms)
+}
+
+/// How many frames a GIF or WebP holds, counted from its block and chunk
+/// headers without decoding a pixel; `None` for a file that does not read as
+/// one. A WebP without animation is one frame.
+pub fn animation_frames(path: &Path, format: ImageFormat) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    match format {
+        ImageFormat::Gif => gif_frames(&bytes),
+        ImageFormat::WebP => webp_frames(&bytes),
+        _ => Some(1),
+    }
+}
+
+fn gif_frames(bytes: &[u8]) -> Option<u64> {
+    let mut at = 6usize;
+    let flags = *bytes.get(at + 4)?;
+    at += 7;
+    if flags & 0x80 != 0 {
+        at += 3 * (1usize << ((flags & 0x07) + 1));
+    }
+    // Data sub-blocks: a length byte, that many bytes, until a zero length.
+    let skip_blocks = |mut at: usize| -> Option<usize> {
+        loop {
+            let length = *bytes.get(at)? as usize;
+            at += 1;
+            if length == 0 {
+                return Some(at);
+            }
+            at += length;
+        }
+    };
+    let mut frames = 0u64;
+    loop {
+        match *bytes.get(at)? {
+            0x3B => return Some(frames),
+            0x21 => at = skip_blocks(at + 2)?,
+            0x2C => {
+                let flags = *bytes.get(at + 9)?;
+                at += 10;
+                if flags & 0x80 != 0 {
+                    at += 3 * (1usize << ((flags & 0x07) + 1));
+                }
+                at = skip_blocks(at + 1)?;
+                frames += 1;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn webp_frames(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    let mut at = 12usize;
+    let mut frames = 0u64;
+    while at + 8 <= bytes.len() {
+        let kind = &bytes[at..at + 4];
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
+        if kind == b"ANMF" {
+            frames += 1;
+        }
+        // Chunks are padded to an even length.
+        at = at
+            .checked_add(8)?
+            .checked_add(size)?
+            .checked_add(size & 1)?;
+    }
+    Some(frames.max(1))
 }
 
 /// A decoded picture.
@@ -321,6 +408,11 @@ pub enum PictureError {
     /// The kind is decoded by an installed thumbnailer, which runs only in a
     /// sandbox, and the sandbox (bubblewrap) cannot be started.
     NoSandbox(String),
+    /// The program decoding it (a thumbnailer, the drawing helper) ran past
+    /// its time or was ended by a limit before it answered: not the file's
+    /// fault as far as anyone knows, so it is tried again next time and no
+    /// fail marker is left.
+    Stopped(String),
 }
 
 impl PictureError {
@@ -340,6 +432,7 @@ impl PictureError {
             PictureError::Unreadable(message) => R::Unreadable(message),
             PictureError::Unavailable => R::UnsupportedPicture,
             PictureError::NoSandbox(reason) => R::NoSandbox(reason),
+            PictureError::Stopped(reason) => R::Stopped(reason),
         })
     }
 }
@@ -517,209 +610,14 @@ pub fn shrink(image: DynamicImage, edge: u32) -> DynamicImage {
     image.resize(edge, edge, FilterType::Triangle)
 }
 
-/// The most text a drawing may be, unpacked from SVGZ or not.
-pub const MAX_SVG_TEXT: u64 = 8 * 1024 * 1024;
-/// The most elements a drawing may stand for, every `<use>` expanded.
-pub const MAX_SVG_ELEMENTS: u64 = 100_000;
-/// The most drawing work, in pixels touched at the size drawn: each shape's
-/// area, and each filter step's area times [`FILTER_WEIGHT`], summed. Bounds
-/// how long one preview holds the worker, which a drawing cannot be stopped
-/// in the middle of: at 2048 pixels, in a release build on the owner's
-/// laptop, the most work allowed drew in about two seconds (measured
-/// 2026-12-06, `measure_svg_limits`).
-pub const MAX_SVG_WORK: f64 = 300_000_000.0;
-/// What one pixel of one filter step costs against a plain fill: a full-size
-/// blur at 2048 pixels took 0.33 to 0.68 s where a fill takes about 27 ms.
-pub const FILTER_WEIGHT: f64 = 24.0;
-
-/// The drawing's text: read no further than the source limit, unpacked
-/// (SVGZ) no further than [`MAX_SVG_TEXT`].
-fn svg_text(path: &Path, limits: &PreviewLimits) -> Result<String, PictureError> {
-    let unreadable = |error: std::io::Error| PictureError::Unreadable(error.to_string());
-    let file = File::open(path).map_err(unreadable)?;
-    let mut raw = Vec::new();
-    file.take(limits.max_source_bytes.saturating_add(1))
-        .read_to_end(&mut raw)
-        .map_err(unreadable)?;
-    if raw.len() as u64 > limits.max_source_bytes {
-        let actual = std::fs::metadata(path).map_or(raw.len() as u64, |meta| meta.len());
-        return Err(PictureError::TooLarge {
-            limit: limits.max_source_bytes,
-            actual,
-        });
-    }
-    let text = if raw.starts_with(&[0x1f, 0x8b]) {
-        let mut unpacked = Vec::new();
-        flate2::read::GzDecoder::new(raw.as_slice())
-            .take(MAX_SVG_TEXT + 1)
-            .read_to_end(&mut unpacked)
-            .map_err(|_| PictureError::Failed("the compressed drawing is damaged".to_string()))?;
-        if unpacked.len() as u64 > MAX_SVG_TEXT {
-            return Err(PictureError::TooLargeUnpacked {
-                limit: MAX_SVG_TEXT,
-            });
-        }
-        unpacked
-    } else {
-        if raw.len() as u64 > MAX_SVG_TEXT {
-            return Err(PictureError::TooLarge {
-                limit: MAX_SVG_TEXT,
-                actual: raw.len() as u64,
-            });
-        }
-        raw
-    };
-    String::from_utf8(text)
-        .map_err(|_| PictureError::Failed("the drawing is not UTF-8 text".to_string()))
-}
-
-/// How many elements the drawing stands for once each `<use>` is replaced
-/// by what it names, counted without expanding anything: a few `<use>`s
-/// naming each other multiply, and usvg would build every copy.
-fn expanded_elements(text: &str) -> Result<u64, PictureError> {
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        nodes_limit: u32::try_from(MAX_SVG_ELEMENTS * 4).unwrap_or(u32::MAX),
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document =
-        roxmltree::Document::parse_with_options(text, options).map_err(|error| match error {
-            roxmltree::Error::NodesLimitReached => PictureError::TooComplex,
-            other => PictureError::Failed(other.to_string()),
-        })?;
-    let by_id: std::collections::HashMap<&str, roxmltree::NodeId> = document
-        .descendants()
-        .filter_map(|node| node.attribute("id").map(|id| (id, node.id())))
-        .collect();
-    let mut sizes: std::collections::HashMap<roxmltree::NodeId, u64> =
-        std::collections::HashMap::new();
-    // Children before parents, so every size a node needs is known; a
-    // `<use>` naming something not yet sized (an ancestor, a loop) counts as
-    // the limit, which refuses it.
-    for node in document
-        .root()
-        .descendants()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-    {
-        if !node.is_element() {
-            continue;
-        }
-        let mut size: u64 = 1;
-        for child in node.children().filter(roxmltree::Node::is_element) {
-            size = size.saturating_add(sizes.get(&child.id()).copied().unwrap_or(0));
-        }
-        if node.tag_name().name() == "use" {
-            let href = node
-                .attributes()
-                .find(|attribute| attribute.name() == "href")
-                .map(|attribute| attribute.value().trim_start_matches('#'));
-            if let Some(target) = href.and_then(|id| by_id.get(id)) {
-                size =
-                    size.saturating_add(sizes.get(target).copied().unwrap_or(MAX_SVG_ELEMENTS + 1));
-            }
-        }
-        sizes.insert(node.id(), size);
-    }
-    Ok(sizes
-        .get(&document.root_element().id())
-        .copied()
-        .unwrap_or(0))
-}
-
-/// The drawing work of a tree drawn at `scale`, in pixels touched.
-fn drawing_work(group: &resvg::usvg::Group, scale: f32) -> f64 {
-    let area = |rect: resvg::usvg::Rect| {
-        f64::from(rect.width().max(1.0) * scale) * f64::from(rect.height().max(1.0) * scale)
-    };
-    let mut work = 0.0;
-    for filter in group.filters() {
-        let region = filter.rect();
-        let pixels = f64::from(region.width() * scale) * f64::from(region.height() * scale);
-        work += pixels * filter.primitives().len() as f64 * FILTER_WEIGHT;
-    }
-    if group.clip_path().is_some() || group.mask().is_some() {
-        work += area(group.abs_bounding_box());
-    }
-    for child in group.children() {
-        work += match child {
-            resvg::usvg::Node::Group(inner) => drawing_work(inner, scale),
-            other => area(other.abs_bounding_box()),
-        };
-        if work > MAX_SVG_WORK {
-            break;
-        }
-    }
-    work
-}
-
+/// A drawing, drawn out of process ([`crate::svg`]).
 fn vector(
     path: &Path,
     edge: u32,
     limits: &PreviewLimits,
     cancel: &CancelToken,
 ) -> Result<Decoded, PictureError> {
-    use resvg::{tiny_skia, usvg};
-    let text = svg_text(path, limits)?;
-    if expanded_elements(&text)? > MAX_SVG_ELEMENTS {
-        return Err(PictureError::TooComplex);
-    }
-    if cancel.is_cancelled() {
-        return Err(PictureError::Cancelled);
-    }
-    // Nothing an SVG names outside itself is fetched: no file beside it, no
-    // embedded raster it would hand to another decoder.
-    let options = usvg::Options {
-        resources_dir: None,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..usvg::Options::default()
-    };
-    let tree = usvg::Tree::from_str(&text, &options)
-        .map_err(|error| PictureError::Failed(error.to_string()))?;
-    if cancel.is_cancelled() {
-        return Err(PictureError::Cancelled);
-    }
-    let size = tree.size();
-    let longest = size.width().max(size.height());
-    if !longest.is_finite() || longest <= 0.0 {
-        return Err(PictureError::Failed("the drawing has no size".to_string()));
-    }
-    let scale = edge as f32 / longest;
-    if drawing_work(tree.root(), scale) > MAX_SVG_WORK {
-        return Err(PictureError::TooComplex);
-    }
-    let width = ((size.width() * scale).round() as u32).clamp(1, edge);
-    let height = ((size.height() * scale).round() as u32).clamp(1, edge);
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| PictureError::Failed("the drawing has no size".to_string()))?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    let rgba: Vec<u8> = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|pixel| {
-            let color = pixel.demultiply();
-            [color.red(), color.green(), color.blue(), color.alpha()]
-        })
-        .collect();
-    let image = RgbaImage::from_raw(width, height, rgba)
-        .ok_or_else(|| PictureError::Failed("the drawing has no size".to_string()))?;
-    Ok(Decoded {
-        image,
-        source_size: Some((
-            size.width().round().max(1.0) as u32,
-            size.height().round().max(1.0) as u32,
-        )),
-        format: "SVG",
-        scalable: true,
-    })
+    crate::svg::draw(path, edge, limits, cancel)
 }
 
 /// The thumbnailer installed for `kind`, by the types it says it takes.
@@ -745,6 +643,15 @@ fn installed(
     let png = match run_thumbnailer(program, path, edge, THUMBNAILER_TIMEOUT, Some(cancel)) {
         Ok(made) => made,
         Err(crate::sandbox::RunError::Cancelled) => return Err(PictureError::Cancelled),
+        Err(crate::sandbox::RunError::TimedOut) => {
+            return Err(PictureError::Stopped(format!(
+                "{} ran past its time",
+                program
+                    .exec
+                    .first()
+                    .map_or("the thumbnailer", String::as_str)
+            )));
+        }
         Err(crate::sandbox::RunError::NoSandbox(reason)) => {
             return Err(PictureError::NoSandbox(reason));
         }

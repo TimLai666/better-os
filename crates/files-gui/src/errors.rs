@@ -389,6 +389,11 @@ pub const SENTENCES: &[(&str, &str, &str)] = &[
         "開啟這種圖片的輔助程式只在沙箱裡執行，但沙箱無法啟動。",
     ),
     (
+        "files.preview.degraded.stopped",
+        "Opening this picture took too long or was stopped.",
+        "開啟這張圖片花了太久或被中止。",
+    ),
+    (
         "files.preview.degraded.timed_out",
         "The file did not answer in time for a preview.",
         "這個檔案沒有及時回應，無法預覽。",

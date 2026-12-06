@@ -437,6 +437,7 @@ pub fn degrade_message(reason: &files_preview::DegradeReason, c: &'static Copy) 
             .replace("{limit}", &crate::format::bytes(*limit)),
         R::TooComplex => c.preview_too_complex.to_string(),
         R::NoSandbox(_) => c.preview_no_sandbox.to_string(),
+        R::Stopped(_) => c.preview_stopped.to_string(),
         R::TimedOut { seconds } => c
             .preview_timed_out
             .replace("{seconds}", &seconds.to_string()),

@@ -34,6 +34,7 @@ pub mod media;
 pub mod picture;
 pub mod sandbox;
 pub mod service;
+pub mod svg;
 pub mod text;
 pub mod thumbnails;
 pub mod viewer;
@@ -211,6 +212,9 @@ pub enum DegradeReason {
     /// The picture is decoded by an installed thumbnailer, which runs only in
     /// a sandbox, and the sandbox cannot be started; why, in words.
     NoSandbox(String),
+    /// The program decoding it ran past its time or was stopped by a limit;
+    /// why, in words. Tried again next time.
+    Stopped(String),
     /// The file did not answer within the deadline (a remote folder whose
     /// server went away). Carries the deadline, in seconds.
     TimedOut { seconds: u64 },
@@ -233,6 +237,7 @@ impl DegradeReason {
             DegradeReason::TooLargeUnpacked { .. } => "files.preview.degraded.too_large_unpacked",
             DegradeReason::TooComplex => "files.preview.degraded.too_complex",
             DegradeReason::NoSandbox(_) => "files.preview.degraded.no_sandbox",
+            DegradeReason::Stopped(_) => "files.preview.degraded.stopped",
             DegradeReason::TimedOut { .. } => "files.preview.degraded.timed_out",
         }
     }

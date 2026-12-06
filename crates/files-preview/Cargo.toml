@@ -66,3 +66,10 @@ test-prerequisites.workspace = true
 [[bench]]
 name = "preview"
 harness = false
+
+# The drawing helper alone, for this crate's tests (Better Files' programs are
+# their own helper). Not packaged.
+[[bin]]
+name = "files-preview-svg-helper"
+path = "src/bin/svg_helper.rs"
+test = false

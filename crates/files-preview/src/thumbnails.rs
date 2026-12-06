@@ -161,6 +161,7 @@ impl ThumbnailCache {
             Err(
                 crate::picture::PictureError::Unavailable
                 | crate::picture::PictureError::NoSandbox(_)
+                | crate::picture::PictureError::Stopped(_)
                 | crate::picture::PictureError::Cancelled,
             ) => return None,
             Err(_) => None,
@@ -353,7 +354,9 @@ pub fn load_thumbnailers(data_dirs: &[PathBuf]) -> Vec<Thumbnailer> {
 /// [`load_thumbnailers`] trusting files owned by `owner` instead of root:
 /// tests, whose fixtures are their own.
 pub fn load_thumbnailers_owned_by(data_dirs: &[PathBuf], owner: u32) -> Vec<Thumbnailer> {
-    let probe = app_catalog_platform::HostProbe::with_path(Some(SANDBOX_PATH));
+    let probe = InsideSandbox(app_catalog_platform::HostProbe::with_path(Some(
+        SANDBOX_PATH,
+    )));
     let mut found = Vec::new();
     for dir in data_dirs {
         let folder = dir.join("thumbnailers");
@@ -381,6 +384,21 @@ pub fn load_thumbnailers_owned_by(data_dirs: &[PathBuf], owner: u32) -> Vec<Thum
         }
     }
     found
+}
+
+/// Programs found where the sandbox can run them: on [`SANDBOX_PATH`] by
+/// name, or named by an absolute path under `/usr` or `/bin`. An absolute
+/// `Exec` or `TryExec` elsewhere (`/opt/...`, a home folder) resolves on the
+/// host and is not there inside the sandbox, so it is refused before it is
+/// ever run.
+struct InsideSandbox(app_catalog_platform::HostProbe);
+
+impl app_catalog_core::record::ExecutableProbe for InsideSandbox {
+    fn resolve(&self, program: &str) -> Option<PathBuf> {
+        self.0
+            .resolve(program)
+            .filter(|path| path.starts_with("/usr/") || path.starts_with("/bin/"))
+    }
 }
 
 /// Where a sandboxed thumbnailer's programs are looked for: the sandbox
@@ -493,7 +511,9 @@ impl ThumbnailCache {
                 .ok(),
                 // Never run: nothing to remember about the file.
                 Err(
-                    crate::sandbox::RunError::NoSandbox(_) | crate::sandbox::RunError::Cancelled,
+                    crate::sandbox::RunError::NoSandbox(_)
+                    | crate::sandbox::RunError::TimedOut
+                    | crate::sandbox::RunError::Cancelled,
                 ) => {
                     return None;
                 }
@@ -737,7 +757,7 @@ mod tests {
                 None
             )
             .map(|_| ()),
-            Err(crate::sandbox::RunError::Failed)
+            Err(crate::sandbox::RunError::TimedOut)
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
@@ -824,6 +844,27 @@ mod tests {
         write(
             "elsewhere.thumbnailer",
             "[Thumbnailer Entry]\nExec=/opt/x/thumb %i %o\nMimeType=image/x-nikon-nef;\n",
+            0o644,
+        );
+        // A program that exists on the host, outside what the sandbox sees:
+        // a link the test makes to `true`, named by its absolute path, in
+        // `Exec` and in `TryExec`.
+        let outside = root.path().join("thumb");
+        std::os::unix::fs::symlink("/bin/true", &outside).unwrap();
+        write(
+            "outside-exec.thumbnailer",
+            &format!(
+                "[Thumbnailer Entry]\nExec={} %i %o\nMimeType=image/x-canon-cr2;\n",
+                outside.display()
+            ),
+            0o644,
+        );
+        write(
+            "outside-tryexec.thumbnailer",
+            &format!(
+                "[Thumbnailer Entry]\nTryExec={}\nExec=sh %i %o\nMimeType=image/x-sony-arw;\n",
+                outside.display()
+            ),
             0o644,
         );
         write(

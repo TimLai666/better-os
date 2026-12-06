@@ -60,33 +60,57 @@ SVG renderer GPUI already links (MIT or Apache-2.0); it is given no font
 database and no access to files beside the SVG, so an SVG draws its shapes
 and nothing it would fetch.
 
-**What a drawing may cost.** An SVG is a program for the renderer, so it is
-bounded before usvg sees it, in this order (ticket 331, after review):
+**Drawings are drawn in a child process.** usvg and resvg take a
+language with references, filters, masks and patterns, and three reviews
+found three ways a drawing could take Better Files down from inside it:
+an SVGZ usvg unpacked whole (a 474 KB file took 491 MB), ten thousand
+nested groups in 40 KB that overflow the parser's stack and abort the
+program (the grid's thumbnail worker met it on opening the folder), and
+drawing work no estimate caught (stroke widths, masks, patterns and
+`feImage` took 9 to 36 seconds). So a drawing is drawn by Better Files' own
+program started in a hidden mode (`--better-files-draw-svg`, handled first
+thing in `main` of both programs; `files_preview::svg::helper_main`): the
+drawing's text goes in on its standard input, and the pixels come back on
+its standard output in a fixed frame (a mark, a version, the width, height
+and the drawing's own size, then exactly width × height × 4 bytes),
+which is refused unless it is exactly that and no larger than asked. The
+child runs:
 
-- The file is read no further than the source limit (64 MiB).
-- An SVGZ (gzip, first bytes `1f 8b`) is unpacked here, no further than
-  8 MiB of text (`MAX_SVG_TEXT`), and refused past it ("Too large to preview
-  once unpacked"); usvg would unpack it whole (a 474 KB SVGZ took 491 MB).
-  A plain SVG is held to the same 8 MiB of text.
-- The text is parsed once without building anything, and the elements it
-  stands for are counted with every `<use>` replaced by what it names: past
-  100,000 (`MAX_SVG_ELEMENTS`) it is refused ("This drawing is too complex
-  to preview"). Ten `<use>`s each naming ten of the one before stand for
-  ten billion elements in a few hundred bytes.
-- The built tree's drawing work is estimated at the size it will be drawn:
-  each shape's area, and each filter step's area weighted 24 times, past
-  300 million pixels (`MAX_SVG_WORK`) it is refused. Drawing cannot be
-  stopped part way, so this is what bounds how long a drawing holds the
-  worker: the most work allowed drew in under two seconds at 2048 pixels in
-  a release build (70 half-transparent full-size shapes 1.9 s, two blurred
-  ones 0.9 s; a million shapes refused in 0.1 s; measured 2026-12-06 on the
-  owner's laptop, `measure_svg_limits`). A worker still drawing when the
-  selection moves on is replaced like a stuck one.
+- in the bubblewrap sandbox below with the seccomp filter, seeing `/usr`,
+  its own program read-only and an empty `/tmp`, and nothing of the
+  person's files; where bubblewrap cannot make a sandbox, as a plain child
+  that installs the same seccomp filter itself (`no_new_privs` first);
+- with a 1 GiB address space, 5 seconds of CPU time, no file it may write
+  (`RLIMIT_FSIZE` 0; the answer goes through a pipe), no core dump, and 8
+  seconds of wall clock, after which its process group is killed.
 
-The large preview window draws SVG from the same decoder, never through
-GPUI's own loader, which would unpack and build it without these limits.
-It hands GPUI only a raster picture stored upright with no more pixels than
-the limit; anything else it shows from the same decoder.
+A crash, a limit or a time-out there costs that one preview, which says
+"Opening this picture took too long or was stopped" and is tried again
+next time: no fail marker is written for it, only for a drawing that was
+read and could not be drawn. Before the child, two cheap gates here: the
+file is read no further than the source limit (64 MiB) and an SVGZ (gzip,
+`1f 8b`) is unpacked no further than 8 MiB of text (`MAX_SVG_TEXT`, the
+same for a plain SVG), refused past it ("Too large to preview once
+unpacked"); and the element nesting, counted from the characters without
+parsing (comments, CDATA, declarations and quoted `>` skipped), may be at
+most 256 levels (usvg refuses about 3,000; real drawings stay under a
+hundred). In the child, before usvg builds anything, the elements the
+drawing stands for with every `<use>` replaced by what it names are
+counted by a walk that remembers each element's count, in either order of
+definition and use, refusing a `<use>` that leads back to itself and
+anything past 100,000 elements. There is no estimate of drawing work: the
+CPU limit and the wall clock are the bound. The drawing's text is not
+trusted to name anything outside itself: no file beside it, no embedded
+raster handed to another decoder.
+
+The large preview window draws SVG from the same child, never through
+GPUI's own loader, which would parse it in the window's process without
+any of this. It hands GPUI only a raster picture whose size is within the
+source limit, stored upright, with no more pixels than the limit, and, for
+an animated GIF or WebP, whose frames at full size (counted from the
+file's block and chunk headers) fit what one decode may allocate, because
+GPUI decodes and keeps every frame; anything else it shows from the
+bounded decoder, the first frame of an animation included.
 
 HEIF/HEIC, AVIF and camera RAW are not linked. HEIC is HEVC, which is
 patent-encumbered and whose decoders are C libraries (libde265); AVIF's
@@ -128,9 +152,11 @@ extension; one private, empty folder (0700, a name nobody can guess) bound
 at `/tmp` as the only writable place; gnome-desktop's seccomp filter (no
 keyrings, mounts, new user namespaces, `ptrace`, `perf_event_open`,
 `TIOCSTI`, `personality`; sockets only local, IP and netlink); and beyond
-gnome-desktop a new session, a 4 GiB address-space limit, and ten seconds,
-after which its process group is killed and the sandbox's process namespace
-dies with it. It is also ended when the selection moves on. Only a regular
+gnome-desktop a new session, a 4 GiB address-space limit per process (a
+thumbnailer that starts several is bounded by its ten seconds and by its
+process namespace dying with it, not by a total), no file over 64 MiB
+(`RLIMIT_FSIZE`), and ten seconds, after which its process group is killed
+and the sandbox's process namespace dies with it. It is also ended when the selection moves on. Only a regular
 file it wrote is read back. Without bubblewrap, or where bubblewrap cannot
 make a sandbox, nothing is run and the pane says the helper program's
 sandbox cannot start. The grid's thumbnails of videos, PDFs and other types
@@ -159,6 +185,15 @@ Ubuntu needs an AppArmor profile for Better Files like Nautilus's, which is
 the owner's decision (a security policy the package would install and
 load); until then HEIF, AVIF and RAW pictures, and the grid's thumbnailed
 types, are not previewed there.
+
+gnome-desktop also binds a GStreamer registry cache for video
+thumbnailers (`gnome-desktop-thumbnail-script.c:723-735`). Without one,
+`totem-video-thumbnailer` builds its registry in the private folder each
+time; measured here on a 320 × 240 WebM, a run took 0.32 s without a cache
+and 0.08 s with one (2026-12-06), far inside ten seconds, so no cache is
+bound: one would be a folder the sandbox writes and the next run reads.
+Its folder is on the host's disk, so each file there is held to 64 MiB but
+their number only by the time limit.
 
 The boundary that remains: the thumbnailer runs as the person, with the
 kernel's whole system-call surface but the calls above, and can read

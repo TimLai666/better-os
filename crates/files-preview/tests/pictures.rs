@@ -92,6 +92,14 @@ fn near(actual: [u8; 4], expected: [u8; 4]) -> bool {
         .all(|(a, e)| (i16::from(*a) - i16::from(e)).abs() < 40)
 }
 
+/// Drawings are drawn by a helper program; in this crate's tests it is the
+/// crate's own stand-in for Better Files' programs.
+fn use_test_helper() {
+    files_preview::svg::set_helper(PathBuf::from(env!(
+        "CARGO_BIN_EXE_files-preview-svg-helper"
+    )));
+}
+
 fn preview_of(path: &Path, mime: Option<&str>, edge: u32) -> Result<Preview, PreviewError> {
     preview_with(path, mime, edge, Vec::new())
 }
@@ -224,6 +232,7 @@ fn an_animated_gif_shows_its_first_frame() {
 
 #[test]
 fn an_svg_is_drawn_to_fill_the_size_asked_for_and_fetches_nothing() {
+    use_test_helper();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mark.svg");
     let secret = dir.path().join("secret.png");
@@ -678,6 +687,7 @@ fn only_heif_avif_and_raw_leave_the_process() {
 // --- Drawings that would take the program down (review of PR 46) -----------
 
 fn svg_error(path: &Path) -> picture::PictureError {
+    use_test_helper();
     picture::decode(
         path,
         PictureKind::Svg,
@@ -715,12 +725,13 @@ fn an_svgz_that_unpacks_past_the_limit_is_refused_without_unpacking_it() {
     assert_eq!(
         svg_error(&path),
         picture::PictureError::TooLargeUnpacked {
-            limit: picture::MAX_SVG_TEXT
+            limit: files_preview::svg::MAX_SVG_TEXT
         }
     );
     assert!(started.elapsed() < Duration::from_secs(5));
 
     // A small SVGZ still draws.
+    use_test_helper();
     let small = dir.path().join("small.svgz");
     let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     packed
@@ -789,23 +800,254 @@ fn a_drawing_whose_uses_multiply_is_refused_before_it_is_built() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
-/// Shapes and filters that would hold the worker for minutes are refused
-/// from the tree, before anything is drawn.
+/// The ordinary way of drawing a shape twice, defined first and used after,
+/// is drawn; the refusal of multiplying uses above does not catch it.
 #[test]
-fn a_drawing_with_too_much_drawing_work_is_refused_before_it_is_drawn() {
+fn a_drawing_that_defines_a_shape_and_uses_it_is_drawn() {
+    use_test_helper();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("heavy.svg");
+    for (name, body) in [
+        (
+            "defs-then-use.svg",
+            r##"<defs><rect id="r" width="5" height="10" fill="#ff0000"/></defs><use xlink:href="#r"/><use href="#r" x="5" fill="#0000ff"/>"##,
+        ),
+        (
+            "use-then-defs.svg",
+            r##"<use xlink:href="#r"/><use href="#r" x="5"/><defs><rect id="r" width="5" height="10" fill="#ff0000"/></defs>"##,
+        ),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(
+            &path,
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">{body}</svg>"#
+            ),
+        )
+        .unwrap();
+        let image = image_of(&path, Some("image/svg+xml"), 100);
+        assert_eq!((image.width, image.height), (100, 100), "{name}");
+        assert!(
+            near(pixel(&image, 25, 50), RED),
+            "{name}: the shape is drawn"
+        );
+        assert!(near(pixel(&image, 75, 50), RED), "{name}: and used again");
+    }
+}
+
+/// Ten thousand nested groups in 40 KB overflow usvg's and its parser's
+/// stack; the nesting is counted from the text first and the drawing refused
+/// before anything parses it.
+#[test]
+fn a_drawing_nested_past_the_limit_is_refused_before_anything_parses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deep.svg");
+    fs::write(
+        &path,
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}{}</svg>"#,
+            "<g>".repeat(10_000),
+            "</g>".repeat(10_000)
+        ),
+    )
+    .unwrap();
+    let started = Instant::now();
+    assert_eq!(svg_error(&path), picture::PictureError::TooComplex);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // A drawing nested to the limit is still drawn.
+    let fine = dir.path().join("nested.svg");
+    let depth = files_preview::svg::MAX_SVG_DEPTH - 1;
+    fs::write(
+        &fine,
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}<rect width="10" height="10" fill="#ff0000"/>{}</svg>"##,
+            "<g>".repeat(depth - 1),
+            "</g>".repeat(depth - 1)
+        ),
+    )
+    .unwrap();
+    assert!(near(
+        pixel(&image_of(&fine, Some("image/svg+xml"), 20), 10, 10),
+        RED
+    ));
+}
+
+/// A drawing that would hold a worker for many seconds (stroke widths,
+/// masks, patterns and filters an estimate misses) is ended by the helper's
+/// CPU and wall-clock limits: the preview says it stopped, the program goes
+/// on.
+#[test]
+fn a_drawing_that_takes_too_long_is_ended_and_said_to_have_stopped() {
     let mut svg = String::from(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><defs><filter id="b" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="40"/><feGaussianBlur stdDeviation="40"/></filter></defs>"#,
     );
     for _ in 0..2_000 {
-        svg.push_str(r#"<rect width="1000" height="1000" fill="red" filter="url(#b)"/>"#);
+        svg.push_str(
+            r#"<rect width="10" height="10" stroke="red" stroke-width="5000" filter="url(#b)"/>"#,
+        );
     }
     svg.push_str("</svg>");
-    fs::write(&path, svg).unwrap();
+    let limits = files_preview::sandbox::Limits {
+        cpu_seconds: Some(1),
+        wall: Duration::from_secs(2),
+        ..files_preview::svg::HELPER_LIMITS
+    };
     let started = Instant::now();
-    assert_eq!(svg_error(&path), picture::PictureError::TooComplex);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let result = files_preview::svg::draw_with(
+        Path::new(files_preview::sandbox::BWRAP),
+        Path::new(env!("CARGO_BIN_EXE_files-preview-svg-helper")),
+        svg.into_bytes(),
+        2048,
+        &CancelToken::new(),
+        limits,
+    );
+    assert!(
+        matches!(result, Err(picture::PictureError::Stopped(_))),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(6));
+    assert!(matches!(
+        result.unwrap_err().degrade_reason(),
+        Some(DegradeReason::Stopped(_))
+    ));
+}
+
+/// A helper that crashes, or answers with anything but one whole frame,
+/// costs that preview and nothing else.
+#[test]
+fn a_helper_that_fails_or_lies_costs_only_the_preview() {
+    let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#.to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    // Stand-ins reached through links the test makes: one that exits with a
+    // code the helper never uses, one that answers with noise.
+    let failing = dir.path().join("helper-fails");
+    std::os::unix::fs::symlink("/bin/false", &failing).unwrap();
+    let noisy = dir.path().join("helper-noise");
+    std::os::unix::fs::symlink("/bin/echo", &noisy).unwrap();
+    let missing_bwrap = dir.path().join("no-bwrap");
+    for bwrap in [
+        Path::new(files_preview::sandbox::BWRAP),
+        missing_bwrap.as_path(),
+    ] {
+        let failed = files_preview::svg::draw_with(
+            bwrap,
+            &failing,
+            text.clone(),
+            64,
+            &CancelToken::new(),
+            files_preview::svg::HELPER_LIMITS,
+        );
+        assert!(
+            matches!(failed, Err(picture::PictureError::Stopped(_))),
+            "{failed:?}"
+        );
+        let lied = files_preview::svg::draw_with(
+            bwrap,
+            &noisy,
+            text.clone(),
+            64,
+            &CancelToken::new(),
+            files_preview::svg::HELPER_LIMITS,
+        );
+        assert!(
+            matches!(lied, Err(picture::PictureError::Failed(_))),
+            "{lied:?}"
+        );
+    }
+    // Without bubblewrap the real helper still draws, under its limits and
+    // its own seccomp filter.
+    let drawn = files_preview::svg::draw_with(
+        &missing_bwrap,
+        Path::new(env!("CARGO_BIN_EXE_files-preview-svg-helper")),
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##.to_vec(),
+        16,
+        &CancelToken::new(),
+        files_preview::svg::HELPER_LIMITS,
+    )
+    .unwrap();
+    assert_eq!(drawn.image.dimensions(), (16, 16));
+}
+
+/// An animation is handed to the window's own loader only when every frame
+/// at full size fits what one decode may allocate; otherwise the window
+/// shows the first frame from the bounded decoder.
+#[test]
+fn an_animation_too_large_for_the_decode_budget_is_not_handed_to_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("three.gif");
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        let frames = [RED, BLUE, RED]
+            .map(|color| image::Frame::new(RgbaImage::from_pixel(20, 10, Rgba(color))));
+        encoder.encode_frames(frames).unwrap();
+    }
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        picture::animation_frames(&path, image::ImageFormat::Gif),
+        Some(3)
+    );
+    let fits = PreviewLimits {
+        max_decode_bytes: 20 * 10 * 4 * 3,
+        ..PreviewLimits::default()
+    };
+    assert!(picture::window_draws_as_stored(
+        &path,
+        PictureKind::Gif,
+        &fits
+    ));
+    let does_not = PreviewLimits {
+        max_decode_bytes: 20 * 10 * 4 * 3 - 1,
+        ..PreviewLimits::default()
+    };
+    assert!(!picture::window_draws_as_stored(
+        &path,
+        PictureKind::Gif,
+        &does_not
+    ));
+
+    let webp = dir.path().join("still.webp");
+    fs::write(&webp, encode(&halves(8, 8), image::ImageFormat::WebP)).unwrap();
+    assert_eq!(
+        picture::animation_frames(&webp, image::ImageFormat::WebP),
+        Some(1)
+    );
+    // A WebP with three animation frames, chunks written by hand.
+    let mut riff = b"WEBP".to_vec();
+    for kind in [b"VP8X", b"ANIM", b"ANMF", b"ANMF", b"ANMF"] {
+        riff.extend_from_slice(kind);
+        riff.extend_from_slice(&3u32.to_le_bytes());
+        riff.extend_from_slice(&[0, 0, 0, 0]);
+    }
+    let mut animated = b"RIFF".to_vec();
+    animated.extend_from_slice(&(riff.len() as u32).to_le_bytes());
+    animated.extend_from_slice(&riff);
+    let animated_path = dir.path().join("moving.webp");
+    fs::write(&animated_path, animated).unwrap();
+    assert_eq!(
+        picture::animation_frames(&animated_path, image::ImageFormat::WebP),
+        Some(3)
+    );
+}
+
+/// A file whose name is not UTF-8 is handed to the thumbnailer as itself.
+#[test]
+fn a_file_whose_name_is_not_utf8_reaches_the_thumbnailer() {
+    require_sandbox!();
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"caf\xe9.heic"));
+    fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
+    let Ok(Preview::Image(image)) = preview_with(
+        &path,
+        Some("image/heic"),
+        512,
+        vec![fake_thumbnailer(&["image/heic"])],
+    ) else {
+        panic!("no picture")
+    };
+    assert_eq!((image.width, image.height), (64, 48));
 }
 
 /// The decoder's allocation limit is its own reason, not a file size.
@@ -981,6 +1223,7 @@ fn the_large_window_reads_the_file_it_stops_on_and_cancels_the_rest() {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn measure_svg_limits() {
+    use_test_helper();
     let dir = tempfile::tempdir().unwrap();
     let time = |name: &str, svg: String| {
         let path = dir.path().join(name);

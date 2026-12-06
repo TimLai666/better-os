@@ -36,6 +36,7 @@
 //! Without bubblewrap nothing is run: the caller is told the sandbox is
 //! missing, in words.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -66,8 +67,10 @@ pub enum RunError {
     /// bubblewrap is missing or cannot make a sandbox here; the reason in
     /// words.
     NoSandbox(String),
-    /// The program failed, wrote nothing, or ran past its time.
+    /// The program failed or wrote nothing.
     Failed,
+    /// It ran past its time and was ended: worth trying again.
+    TimedOut,
     Cancelled,
 }
 
@@ -191,16 +194,36 @@ pub fn input_inside(input: &Path) -> String {
     }
 }
 
-/// bubblewrap's arguments for running `program` (words already filled in
-/// with the inside paths) on `input`, writing into `output_dir`, with the
-/// seccomp filter read from file descriptor `seccomp_fd`.
-pub fn arguments(
-    program: &[String],
-    input: &Path,
-    output_dir: &Path,
-    seccomp_fd: i32,
-) -> Vec<String> {
-    let mut words = host_binds();
+/// What one sandboxed or limited program may spend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Limits {
+    /// `RLIMIT_AS`, per process: a program that starts others is bounded by
+    /// its time and by the sandbox's process namespace dying with it, not by
+    /// a total.
+    pub address_space: u64,
+    /// `RLIMIT_CPU`, in seconds of CPU time; `None` leaves it to the wall
+    /// clock.
+    pub cpu_seconds: Option<u64>,
+    /// `RLIMIT_FSIZE`: the largest file it may write.
+    pub file_size: u64,
+    /// The wall clock, after which its process group is killed.
+    pub wall: Duration,
+}
+
+/// A thumbnailer's: [`ADDRESS_SPACE_LIMIT`], no file over 64 MiB (its picture
+/// is far smaller), ten seconds.
+pub const THUMBNAILER_LIMITS: Limits = Limits {
+    address_space: ADDRESS_SPACE_LIMIT,
+    cpu_seconds: None,
+    file_size: 64 * 1024 * 1024,
+    wall: Duration::from_secs(10),
+};
+
+/// The sandbox's fixed part: the host's system folders read-only, every
+/// namespace unshared, a cleared environment, and the seccomp filter from
+/// `seccomp_fd`.
+fn base_arguments(seccomp_fd: i32) -> Vec<OsString> {
+    let mut words: Vec<OsString> = host_binds().into_iter().map(OsString::from).collect();
     words.extend(
         [
             "--proc",
@@ -226,21 +249,185 @@ pub fn arguments(
             "GIO_USE_VFS",
             "local",
         ]
-        .map(String::from),
+        .map(OsString::from),
     );
     words.extend([
-        "--bind".to_string(),
-        output_dir.to_string_lossy().into_owned(),
-        "/tmp".to_string(),
-        "--ro-bind".to_string(),
-        input.to_string_lossy().into_owned(),
-        input_inside(input),
-        "--seccomp".to_string(),
-        seccomp_fd.to_string(),
-        "--".to_string(),
+        OsString::from("--seccomp"),
+        OsString::from(seccomp_fd.to_string()),
     ]);
-    words.extend(program.iter().cloned());
     words
+}
+
+/// bubblewrap's arguments for running `program` (words already filled in
+/// with the inside paths) on `input`, writing into `output_dir`, with the
+/// seccomp filter read from file descriptor `seccomp_fd`. Paths are passed as
+/// they are, not as text: a file whose name is not UTF-8 is still that file.
+pub fn arguments(
+    program: &[String],
+    input: &Path,
+    output_dir: &Path,
+    seccomp_fd: i32,
+) -> Vec<OsString> {
+    let mut words = base_arguments(seccomp_fd);
+    words.extend([
+        OsString::from("--bind"),
+        output_dir.as_os_str().to_owned(),
+        OsString::from("/tmp"),
+        OsString::from("--ro-bind"),
+        input.as_os_str().to_owned(),
+        OsString::from(input_inside(input)),
+        OsString::from("--"),
+    ]);
+    words.extend(program.iter().map(OsString::from));
+    words
+}
+
+/// Where a helper program is seen inside the sandbox.
+pub const HELPER_INSIDE: &str = "/helper";
+
+/// bubblewrap's arguments for running `helper` (bound read-only at
+/// [`HELPER_INSIDE`]) with `arguments`, with a private, empty `/tmp` it may
+/// not grow past its file limit.
+pub fn helper_arguments(helper: &Path, arguments: &[String], seccomp_fd: i32) -> Vec<OsString> {
+    let mut words = base_arguments(seccomp_fd);
+    words.extend([
+        OsString::from("--tmpfs"),
+        OsString::from("/tmp"),
+        OsString::from("--ro-bind"),
+        helper.as_os_str().to_owned(),
+        OsString::from(HELPER_INSIDE),
+        OsString::from("--"),
+        OsString::from(HELPER_INSIDE),
+    ]);
+    words.extend(arguments.iter().map(OsString::from));
+    words
+}
+
+/// A started program and what must live as long as it does.
+pub struct Started {
+    pub child: std::process::Child,
+    /// The private folder holding the seccomp filter (and a thumbnailer's
+    /// output); removed when dropped.
+    pub folder: tempfile::TempDir,
+}
+
+/// How the filter reaches the program: bubblewrap reads it from a
+/// descriptor; without bubblewrap the child installs it itself before exec.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Confinement {
+    Bubblewrap,
+    LimitsOnly,
+}
+
+/// Starts `command` in its own process group with `limits`, and the seccomp
+/// filter: handed to bubblewrap through a descriptor (`Bubblewrap`, whose
+/// arguments must name `seccomp_fd`), or installed by the child itself with
+/// `no_new_privs` (`LimitsOnly`). `build` makes the command given the
+/// folder and the filter's descriptor.
+pub fn start(
+    confinement: Confinement,
+    limits: Limits,
+    build: impl FnOnce(&Path, i32) -> Command,
+) -> Result<Started, RunError> {
+    // A folder of its own (0700, a name nobody can guess).
+    let folder = tempfile::Builder::new()
+        .prefix("better-files-sandbox-")
+        .permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
+        .tempdir()
+        .map_err(|_| RunError::Failed)?;
+    let program = seccomp_program();
+    let filter_path = folder.path().join("filter.bpf");
+    fs::File::create(&filter_path)
+        .and_then(|mut file| file.write_all(&program))
+        .map_err(|_| RunError::Failed)?;
+    let filter = fs::File::open(&filter_path).map_err(|_| RunError::Failed)?;
+    let fd = filter.as_raw_fd();
+    let mut command = build(folder.path(), fd);
+    // Its own group, so a timeout ends what it started too.
+    command.process_group(0);
+    let instructions = (program.len() / 8) as u16;
+    let filter_bytes = program;
+    let cpu = limits.cpu_seconds;
+    // SAFETY: between fork and exec only async-signal-safe calls are made:
+    // `fcntl`, `setrlimit` and `prctl`/`seccomp`, on values computed before
+    // the fork; nothing is allocated.
+    unsafe {
+        command.pre_exec(move || {
+            let set = |resource: libc::__rlimit_resource_t, value: u64| {
+                let limit = libc::rlimit {
+                    rlim_cur: value as libc::rlim_t,
+                    rlim_max: value as libc::rlim_t,
+                };
+                if libc::setrlimit(resource, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            };
+            set(libc::RLIMIT_AS, limits.address_space)?;
+            set(libc::RLIMIT_FSIZE, limits.file_size)?;
+            set(libc::RLIMIT_CORE, 0)?;
+            if let Some(seconds) = cpu {
+                set(libc::RLIMIT_CPU, seconds)?;
+            }
+            match confinement {
+                Confinement::Bubblewrap => {
+                    // bubblewrap reads the filter through this descriptor, so
+                    // it must survive the exec; only this child sees it so.
+                    if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Confinement::LimitsOnly => {
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let program = libc::sock_fprog {
+                        len: instructions,
+                        filter: filter_bytes.as_ptr() as *mut libc::sock_filter,
+                    };
+                    if libc::prctl(
+                        libc::PR_SET_SECCOMP,
+                        libc::SECCOMP_MODE_FILTER,
+                        &program as *const libc::sock_fprog,
+                    ) != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().map_err(|_| RunError::Failed)?;
+    drop(filter);
+    Ok(Started { child, folder })
+}
+
+/// Waits for `child` at most `wall`, ending its process group on time-out or
+/// when `cancel` is set. `Ok` carries its exit status.
+pub fn wait(
+    child: &mut std::process::Child,
+    wall: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<std::process::ExitStatus, RunError> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Err(_) => return Err(RunError::Failed),
+            Ok(None) => {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    crate::viewer::end_group(child);
+                    return Err(RunError::Cancelled);
+                }
+                if started.elapsed() > wall {
+                    crate::viewer::end_group(child);
+                    return Err(RunError::TimedOut);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 }
 
 /// Runs `program` (its words filled in with [`input_inside`] and
@@ -257,73 +444,30 @@ pub fn run(
     if program.is_empty() {
         return Err(RunError::Failed);
     }
-    // A folder of its own (0700, a name nobody can guess): the filter beside
-    // an empty `out`, which is the only place the program can write.
-    let folder = tempfile::Builder::new()
-        .prefix("better-files-thumb-")
-        .permissions(<fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700))
-        .tempdir()
-        .map_err(|_| RunError::Failed)?;
-    let output_dir = folder.path().join("out");
-    fs::create_dir(&output_dir).map_err(|_| RunError::Failed)?;
-    let filter_path = folder.path().join("filter.bpf");
-    fs::File::create(&filter_path)
-        .and_then(|mut file| file.write_all(&seccomp_program()))
-        .map_err(|_| RunError::Failed)?;
-    let filter = fs::File::open(&filter_path).map_err(|_| RunError::Failed)?;
-    let fd = filter.as_raw_fd();
-    let mut command = Command::new(bwrap);
-    command
-        .args(arguments(program, input, &output_dir, fd))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Its own group, so a timeout ends what it started too.
-        .process_group(0);
-    // SAFETY: between fork and exec only async-signal-safe calls are made:
-    // `fcntl` and `setrlimit` on values computed before the fork.
-    unsafe {
-        command.pre_exec(move || {
-            // The filter is read by bwrap through this descriptor, so it
-            // must survive the exec; only this child sees it uncloexec'd.
-            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let limit = libc::rlimit {
-                rlim_cur: ADDRESS_SPACE_LIMIT as libc::rlim_t,
-                rlim_max: ADDRESS_SPACE_LIMIT as libc::rlim_t,
-            };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    let limits = Limits {
+        wall: limit,
+        ..THUMBNAILER_LIMITS
+    };
+    let mut started = start(Confinement::Bubblewrap, limits, |folder, fd| {
+        let output_dir = folder.join("out");
+        let _ = fs::create_dir(&output_dir);
+        let mut command = Command::new(bwrap);
+        command
+            .args(arguments(program, input, &output_dir, fd))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    })?;
+    let status = wait(&mut started.child, limits.wall, cancel)?;
+    if !status.success() {
+        return Err(RunError::Failed);
     }
-    let mut child = command.spawn().map_err(|_| RunError::Failed)?;
-    drop(filter);
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return Err(RunError::Failed),
-            Ok(None) => {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    crate::viewer::end_group(&mut child);
-                    return Err(RunError::Cancelled);
-                }
-                if started.elapsed() > limit {
-                    crate::viewer::end_group(&mut child);
-                    return Err(RunError::Failed);
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    }
-    let picture = output_dir.join("thumbnail.png");
+    let picture = started.folder.path().join("out").join("thumbnail.png");
     // Only a regular file the program wrote counts; a link it left there
     // is never followed.
     match fs::symlink_metadata(&picture) {
-        Ok(meta) if meta.file_type().is_file() => Ok((folder, picture)),
+        Ok(meta) if meta.file_type().is_file() => Ok((started.folder, picture)),
         _ => Err(RunError::Failed),
     }
 }

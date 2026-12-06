@@ -102,3 +102,16 @@ and the grid's thumbnails were.
   decoder's allocation limit is applied (it was not, with `into_decoder`) and
   has its own words. The grid's thumbnail lookup on the window's thread is
   ticket 324.
+- Second review of PR 46 (2026-12-06): drawings are drawn in a child
+  process (Better Files' own program in a hidden mode, in the sandbox with
+  the seccomp filter where bubblewrap works, with its own filter, CPU,
+  memory, file and wall-clock limits everywhere), pixels back in a
+  length-checked frame; the `<use>` count is a remembering walk in either
+  order with loops refused; nesting is gated from the raw text; the drawing
+  work estimate is gone (the limits bound it); the large window hands GPUI
+  no animation whose frames would not fit one decode's budget and checks the
+  source size first; thumbnailers get a file-size limit, non-UTF-8 paths,
+  and no program outside `/usr`; a time-out or a stopped helper is retried,
+  never marked failed. On stock Ubuntu 24.04 the thumbnailer sandbox cannot
+  start (AppArmor's user-namespace restriction); the pane says so, and a
+  profile for Better Files is the owner's decision.
