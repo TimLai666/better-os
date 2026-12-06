@@ -25,19 +25,26 @@ splash, especially after Restart, once for good (forced power-off).
 
 ## Next step
 
-- The wait is located (Notes, 2026-12-06, "Root cause"): GDM blocks on
-  `plymouth deactivate`, and plymouthd never finishes it because its splash
-  never reports idle. The defect that loses the idle signal is found in the
-  source but has not yet been seen in a log. The owner decides between:
-  - the fix at the waiting point: a boot-up splash without an end animation
-    (the `zorin-logo-noend` theme in the notes), which leaves plymouthd
-    nothing to wait for on `deactivate`;
-  - first catching one more stuck boot with `plymouth.debug` on the kernel
-    command line, which shows the display change in the log, then the fix;
-  - reporting the two plymouth defects upstream and to Ubuntu's plymouth
-    package, and GDM's untimed `plymouth deactivate` to GNOME (posting is
-    the owner's decision).
-  None of these is applied; they need root on the owner's machine.
+- The owner chose the `zorin-logo-noend` splash on 2026-12-06 (Notes) and
+  runs its commands themselves. Once they say it is done, check it is in
+  force: `update-alternatives --query default.plymouth` shows `Value:
+  /usr/share/plymouth/themes/zorin-logo-noend/zorin-logo-noend.plymouth`,
+  and `lsinitramfs /boot/initrd.img-<version> | grep zorin-logo-noend` finds
+  it in the initrd of every installed kernel.
+- On each boot after the change, read the journal by boot ID: GDM's next
+  debug line after "GdmManager: GDM starting to manage displays" (with
+  debug logging on, "enumerating seats from logind") follows within a
+  fraction of a second, not after the 3.5-3.7 s wait of the old splash, and
+  systemd's "Received SIGRTMIN+21 from PID … (plymouthd)" comes right before
+  it. A boot where that gap is back means the old theme is in force again.
+- Keep the ticket open until the change is confirmed: either a run of clean
+  boots long enough to make luck unlikely (3 of 34 boots stuck before it, so
+  30 clean boots still leave about a 6 % chance), or a journal that shows the
+  short gap together with a display change during the splash, the case that
+  used to hang.
+- Reporting the two plymouth defects upstream and to Ubuntu's plymouth
+  package, and GDM's untimed `plymouth deactivate` to GNOME, is still open
+  and is the owner's decision.
 - Ask the owner whether an external monitor (DP-2 is connected now) was
   plugged in during the stuck boots of 2026-11-16 20:42, 20:43 and
   2026-12-06 14:31. The lost signal needs the displays of `card1` to change
@@ -272,3 +279,11 @@ outward posting and the owner's decision.
 **Better OS.** No change is needed at the cause. The watch stays as the owner
 decided. Ticket 267's login supervisor must still bound every plymouth call it
 makes, since this hang would hold it the same way.
+
+- 2026-12-06, owner: 「好，換掉」 to switching to a boot splash without an end
+  animation. Chosen: keep Zorin's look with the `zorin-logo-noend` copy
+  (`[boot-up] UseEndAnimation=false`, `ImageDir` still `zorin-logo`),
+  registered as the `default.plymouth` alternative at priority 210 with the
+  `zorin-logo.grub` slave, and the initrds rebuilt for every installed kernel
+  (`update-initramfs -u -k all`). The owner runs the commands; no agent runs
+  them. Not yet confirmed on the machine.
