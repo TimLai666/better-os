@@ -389,13 +389,15 @@ my ($mode, $arch) = @ARGV;
 my %numbers = (x86_64 => [175, 313, 176], aarch64 => [105, 273, 106]);
 my $n = $numbers{$arch} or die "no system call numbers for $arch\n";
 sub report { my ($name, $r) = @_; print "$name=", ($r == -1 ? $! + 0 : "ok"), "\n"; }
+# syscall() passes a string by pointer and refuses a literal (read-only).
+my ($empty, $absent) = ("", "better_os_no_such_module");
 if ($mode eq "all") {
     my $image = "\0" x 64;
-    $! = 0; report("init_module", syscall($n->[0], $image, 64, ""));
+    $! = 0; report("init_module", syscall($n->[0], $image, 64, $empty));
     open(my $null, "<", "/dev/null") or die "/dev/null: $!\n";
-    $! = 0; report("finit_module", syscall($n->[1], fileno($null), "", 0));
+    $! = 0; report("finit_module", syscall($n->[1], fileno($null), $empty, 0));
 }
-$! = 0; report("delete_module", syscall($n->[2], "better_os_no_such_module", 0));
+$! = 0; report("delete_module", syscall($n->[2], $absent, 0));
 PERL
 cat > /run/t50-probe.sh <<'PROBE'
 release="$1"; mode="$2"
