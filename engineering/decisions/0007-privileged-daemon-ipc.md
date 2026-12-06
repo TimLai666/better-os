@@ -136,6 +136,14 @@ The unit sets `ProtectHome`, `PrivateTmp`, `ProtectKernelModules`,
 `ProtectControlGroups`, `RestrictRealtime`, `RestrictNamespaces`,
 `LockPersonality`, `SystemCallArchitectures=native`, and `DevicePolicy=closed`.
 
+Amended by [ADR 0050](/engineering/decisions/0050-daemon-sees-kernel-modules.md)
+(2026-12-06): `ProtectKernelModules` is replaced by
+`CapabilityBoundingSet=~CAP_SYS_MODULE`, `SystemCallFilter=~@module`,
+`SystemCallErrorNumber=EPERM`, and `ReadOnlyPaths=-/usr/lib/modules
+-/lib/modules`, which keep module loading off and leave `/usr/lib/modules`
+readable and read-only, because `mkinitramfs` run by a package's trigger
+writes an initramfs with no drivers when it cannot read it.
+
 It deliberately does **not** set:
 
 - `NoNewPrivileges` — it is inherited by children, and dpkg maintainer scripts

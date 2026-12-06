@@ -1359,6 +1359,21 @@ if grep -q '^\[Install\]' "$daemon_extract/usr/lib/systemd/system/better-manager
     printf 'The privileged service must not be enabled at boot\n' >&2
     exit 1
 fi
+# ADR 0050: the daemon and everything it runs can read /usr/lib/modules (so
+# mkinitramfs in a maintainer script or trigger finds the drivers), cannot
+# write it, and cannot load or unload a module. No user but root and no
+# NoNewPrivileges (ADR 0007; the filter implies it for any other user).
+daemon_unit="$daemon_extract/usr/lib/systemd/system/better-manager-daemon.service"
+if grep -Eq '^(ProtectKernelModules|NoNewPrivileges|User|DynamicUser|ProtectSystem)=' "$daemon_unit" \
+    || ! grep -qx 'CapabilityBoundingSet=~CAP_SYS_MODULE' "$daemon_unit" \
+    || ! grep -qx 'SystemCallFilter=~@module' "$daemon_unit" \
+    || ! grep -qx 'SystemCallErrorNumber=EPERM' "$daemon_unit" \
+    || ! grep -qx 'ReadOnlyPaths=-/usr/lib/modules -/lib/modules' "$daemon_unit" \
+    || [[ "$(grep -c '^SystemCallFilter=' "$daemon_unit")" != 1 ]] \
+    || [[ "$(grep -c '^SystemCallErrorNumber=' "$daemon_unit")" != 1 ]]; then
+    printf 'The privileged service unit must see /usr/lib/modules and load no module (ADR 0050)\n' >&2
+    exit 1
+fi
 grep -q '^BusName=org.betteros.Manager1$' \
     "$daemon_extract/usr/lib/systemd/system/better-manager-daemon.service" || {
     printf 'The privileged service unit does not claim the expected bus name\n' >&2

@@ -267,6 +267,8 @@ so the check could never find the file and every reload was refused before
 the helper started. Nothing was unloaded. The check now runs in the helper's
 kind of unit (`--check-ucsi`), and `packaging/hardware-unit/check.sh` proves
 on a real systemd that it finds the file there and does not in a unit with
-the daemon's property. Still owed: the reload itself on the owner's machine
+`ProtectKernelModules=yes`. (ADR 0050, 2026-12-06, took that property out of
+the daemon's unit, keeping module loading off by bounding set and filter, so
+the daemon now sees the tree too; the check stays in the helper's unit.) Still owed: the reload itself on the owner's machine
 with the release that carries this.
 

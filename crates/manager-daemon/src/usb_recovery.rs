@@ -134,10 +134,10 @@ pub trait UsbMachine: Send + Sync {
     fn workers(&self) -> Vec<Worker>;
     fn pause(&self, duration: Duration);
     /// Whether the running kernel can load the distribution's `ucsi_acpi`
-    /// file; the reason when it cannot. The daemon cannot look itself: its
-    /// unit has `ProtectKernelModules=yes`, which hides `/usr/lib/modules`
-    /// from it, so the real machine asks the helper's unit
-    /// ([`check_ucsi_main`]), where the tree is readable.
+    /// file; the reason when it cannot. The real machine asks the helper's
+    /// unit ([`check_ucsi_main`]), so the answer is about the unit that
+    /// will load the file. (Until ADR 0050 the daemon's own unit hid
+    /// `/usr/lib/modules`, and a check made there refused every reload.)
     fn ucsi_module_ready(&self) -> Result<(), String>;
     /// Runs the reload helper.
     fn reload_ucsi(&self) -> Result<(), DaemonError>;
@@ -1050,9 +1050,8 @@ pub fn reload_ucsi_main() -> Result<String, String> {
 }
 
 /// The check the daemon asks for before a reload: the same finding,
-/// opening, and checking of the file, in the helper's unit (the daemon's
-/// own unit cannot see `/usr/lib/modules`), and nothing else. Nothing is
-/// unloaded or loaded.
+/// opening, and checking of the file, in the helper's unit (the unit that
+/// would load it), and nothing else. Nothing is unloaded or loaded.
 pub fn check_ucsi_main() -> Result<String, String> {
     prepare_for_this_kernel().map(|_| "ready".to_string())
 }

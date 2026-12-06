@@ -40,7 +40,10 @@ Both actions need root: unloading and loading a module, and writing a PCI
 driver's `unbind` and `bind`. The daemon cannot do either itself: its unit
 keeps `ProtectKernelModules=yes` (which removes `CAP_SYS_MODULE`, filters
 the module system calls, and hides `/lib/modules`) and `BindReadOnlyPaths=/sys`
-(ADR 0029).
+(ADR 0029). (Since [ADR 0050](/engineering/decisions/0050-daemon-sees-kernel-modules.md),
+2026-12-06, the unit sets `CapabilityBoundingSet=~CAP_SYS_MODULE` and
+`SystemCallFilter=~@module` in its place: module loading is still off and
+`/lib/modules` is readable and read-only.)
 
 ### Why reloading the in-tree module is allowed under Secure Boot
 
@@ -120,9 +123,11 @@ PCI restriction is on BAR access and config space, `kernel_lockdown(7)`).
   2026-11-22), so it exists exactly when the kernel can, and names the
   format; this machine reads `zstd`. Before the reload the daemon asks for the same
   check in a unit of the helper's kind (`--check-ucsi`, which unloads and
-  loads nothing): the daemon's own unit has `ProtectKernelModules=yes`,
+  loads nothing): the daemon's own unit had `ProtectKernelModules=yes`,
   which hides `/usr/lib/modules`, so a check made in the daemon itself
-  refuses every reload (as 0.2.17 did on the owner's machine). A no is
+  refused every reload (as 0.2.17 did on the owner's machine). ADR 0050
+  made the tree readable in the daemon's unit; the check stays in the
+  helper's kind of unit, so it answers for the unit that loads the file. A no is
   refused as `usb_module_cannot_load`, which the Fixes page says in words. Only then does it call `delete_module("ucsi_acpi", O_NONBLOCK)`
   and `finit_module(2)` on the open file, twice if the first load fails;
   any check that fails leaves the loaded module alone. The kernel checks
