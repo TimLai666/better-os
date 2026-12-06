@@ -4,10 +4,12 @@
 //!
 //! Every picture is made here with `image`'s own encoders, so the repository
 //! carries no photo of anyone. HEIF, AVIF and camera RAW are decoded by an
-//! installed thumbnailer; a stand-in thumbnailer (a checked-in shell script
-//! run by `/bin/sh`, never a file the test wrote) copies a checked-in 64 × 48
-//! red PNG, so the out-of-process path is exercised without the host's
-//! programs.
+//! installed thumbnailer, which runs only in the bubblewrap sandbox; the
+//! stand-in thumbnailer is `/bin/sh -c` with the script in its arguments
+//! (never a file the test wrote), printing a checked-in 64 × 48 red PNG,
+//! since the sandbox sees nothing of the repository. The tests that run one
+//! need bubblewrap: a skip on a developer's machine without it, a failure
+//! under CI (ticket 177).
 
 use std::fs;
 use std::io::Cursor;
@@ -122,18 +124,20 @@ fn image_of(path: &Path, mime: Option<&str>, edge: u32) -> ImagePreview {
     }
 }
 
-/// The stand-in thumbnailer: writes a 64 × 48 red PNG where `%o` says,
-/// whatever it is given (`tests/fixtures/fake-thumbnailer.sh`).
+/// The stand-in thumbnailer: prints a 64 × 48 red PNG where `%o` says,
+/// after checking it can read `%i`, inside the sandbox.
 fn fake_thumbnailer(mimes: &[&str]) -> Thumbnailer {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-thumbnailer.sh");
+    let png = include_bytes!("fixtures/red-64x48.png");
+    let escaped: String = png.iter().map(|byte| format!("\\{byte:03o}")).collect();
     Thumbnailer {
         try_exec: None,
         exec: vec![
             "/bin/sh".into(),
-            script.display().to_string(),
+            "-c".into(),
+            format!("test -r \"$1\" || exit 9; printf '{escaped}' > \"$2\""),
+            "thumbnailer".into(),
             "%i".into(),
             "%o".into(),
-            "%s".into(),
         ],
         mime_types: mimes.iter().map(|mime| mime.to_string()).collect(),
     }
@@ -145,6 +149,17 @@ fn hanging_thumbnailer(mimes: &[&str]) -> Thumbnailer {
         exec: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
         mime_types: mimes.iter().map(|mime| mime.to_string()).collect(),
     }
+}
+
+/// Whether bubblewrap can make a sandbox here; a skip on a developer's
+/// machine without it, a failure under CI.
+macro_rules! require_sandbox {
+    () => {
+        test_prerequisites::require!(
+            "bwrap (bubblewrap) able to make a sandbox",
+            files_preview::sandbox::usable(Path::new(files_preview::sandbox::BWRAP))
+        )
+    };
 }
 
 // --- Every kind ------------------------------------------------------------
@@ -200,7 +215,11 @@ fn an_animated_gif_shows_its_first_frame() {
     );
     // The large preview window animates it from the file itself.
     assert_eq!(view_kind(&path, Some("image/gif")), ViewKind::Image);
-    assert!(picture::window_draws_as_stored(&path, PictureKind::Gif));
+    assert!(picture::window_draws_as_stored(
+        &path,
+        PictureKind::Gif,
+        &PreviewLimits::default()
+    ));
 }
 
 #[test]
@@ -238,6 +257,7 @@ fn an_svg_is_drawn_to_fill_the_size_asked_for_and_fetches_nothing() {
 
 #[test]
 fn heif_avif_and_raw_are_decoded_by_the_installed_thumbnailer() {
+    require_sandbox!();
     let dir = tempfile::tempdir().unwrap();
     for (name, mime, label) in [
         ("IMG_0001.HEIC", "image/heic", "HEIF"),
@@ -294,6 +314,7 @@ fn a_kind_with_no_installed_thumbnailer_says_preview_is_not_available() {
 
 #[test]
 fn a_heic_named_jpg_goes_to_the_heif_thumbnailer() {
+    require_sandbox!();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exported.jpg");
     fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
@@ -340,11 +361,29 @@ fn a_phone_photo_stored_on_its_side_is_shown_upright() {
     assert!(near(pixel(&image, 10, 4), RED), "top is red");
     assert!(near(pixel(&image, 10, 35), BLUE), "bottom is blue");
     // GPUI does not read EXIF, so the large window shows the decoded copy.
-    assert!(!picture::window_draws_as_stored(&path, PictureKind::Jpeg));
+    assert!(!picture::window_draws_as_stored(
+        &path,
+        PictureKind::Jpeg,
+        &PreviewLimits::default()
+    ));
 
     let upright = dir.path().join("upright.jpg");
     fs::write(&upright, jpeg_with_orientation(&halves(40, 20), 1)).unwrap();
-    assert!(picture::window_draws_as_stored(&upright, PictureKind::Jpeg));
+    assert!(picture::window_draws_as_stored(
+        &upright,
+        PictureKind::Jpeg,
+        &PreviewLimits::default()
+    ));
+    // A picture over the pixel limit is never handed to the window's own
+    // loader, which has none: the bounded decoder refuses it in words.
+    assert!(!picture::window_draws_as_stored(
+        &upright,
+        PictureKind::Jpeg,
+        &PreviewLimits {
+            max_image_pixels: 100,
+            ..PreviewLimits::default()
+        }
+    ));
 }
 
 #[test]
@@ -439,6 +478,7 @@ fn a_picture_over_the_pixel_limit_is_refused_in_pixels() {
 
 #[test]
 fn a_thumbnailer_that_hangs_is_ended_when_the_selection_moves_on() {
+    require_sandbox!();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slow.heic");
     fs::write(&path, b"\0\0\0\x18ftypheic").unwrap();
@@ -625,6 +665,402 @@ fn only_heif_avif_and_raw_leave_the_process() {
             "{}",
             row.name
         );
-        assert_eq!(row.kind.window_can_draw(), !out_of_process, "{}", row.name);
+        // SVG is drawn by the bounded decoder in the window too (ticket 331).
+        assert_eq!(
+            row.kind.window_can_draw(),
+            !out_of_process && row.kind != PictureKind::Svg,
+            "{}",
+            row.name
+        );
     }
+}
+
+// --- Drawings that would take the program down (review of PR 46) -----------
+
+fn svg_error(path: &Path) -> picture::PictureError {
+    picture::decode(
+        path,
+        PictureKind::Svg,
+        512,
+        &PreviewLimits::default(),
+        &[],
+        &CancelToken::new(),
+    )
+    .unwrap_err()
+}
+
+/// A 64 MiB SVGZ unpacking to gigabytes: usvg would unpack it whole. It is
+/// unpacked here no further than the limit, and refused in words.
+#[test]
+fn an_svgz_that_unpacks_past_the_limit_is_refused_without_unpacking_it() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bomb.svg");
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    packed
+        .write_all(b"<svg xmlns=\"http://www.w3.org/2000/svg\">")
+        .unwrap();
+    let filler = vec![b' '; 1024 * 1024];
+    for _ in 0..64 {
+        packed.write_all(&filler).unwrap();
+    }
+    let packed = packed.finish().unwrap();
+    assert!(
+        packed.len() < 1024 * 1024,
+        "small on disk: {}",
+        packed.len()
+    );
+    fs::write(&path, &packed).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        svg_error(&path),
+        picture::PictureError::TooLargeUnpacked {
+            limit: picture::MAX_SVG_TEXT
+        }
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    // A small SVGZ still draws.
+    let small = dir.path().join("small.svgz");
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    packed
+        .write_all(br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##)
+        .unwrap();
+    fs::write(&small, packed.finish().unwrap()).unwrap();
+    let decoded = picture::decode(
+        &small,
+        PictureKind::Svg,
+        64,
+        &PreviewLimits::default(),
+        &[],
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(decoded.image.dimensions(), (64, 64));
+}
+
+/// An SVG larger than the source limit is not read past it.
+#[test]
+fn an_svg_over_the_source_limit_is_refused_by_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.svg");
+    fs::write(&path, vec![b' '; 4096]).unwrap();
+    let error = picture::decode(
+        &path,
+        PictureKind::Svg,
+        64,
+        &PreviewLimits {
+            max_source_bytes: 1024,
+            ..PreviewLimits::default()
+        },
+        &[],
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        picture::PictureError::TooLarge {
+            limit: 1024,
+            actual: 4096
+        }
+    );
+}
+
+/// Ten `<use>`s each naming ten of the one before stand for ten billion
+/// elements in a few hundred bytes; usvg would build them.
+#[test]
+fn a_drawing_whose_uses_multiply_is_refused_before_it_is_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("laughs.svg");
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><defs><rect id="l0" width="1" height="1"/>"#,
+    );
+    for level in 1..=10 {
+        svg.push_str(&format!("<g id=\"l{level}\">"));
+        for _ in 0..10 {
+            svg.push_str(&format!("<use xlink:href=\"#l{}\"/>", level - 1));
+        }
+        svg.push_str("</g>");
+    }
+    svg.push_str("</defs><use xlink:href=\"#l10\"/></svg>");
+    fs::write(&path, svg).unwrap();
+    let started = Instant::now();
+    assert_eq!(svg_error(&path), picture::PictureError::TooComplex);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Shapes and filters that would hold the worker for minutes are refused
+/// from the tree, before anything is drawn.
+#[test]
+fn a_drawing_with_too_much_drawing_work_is_refused_before_it_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("heavy.svg");
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><defs><filter id="b" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="40"/><feGaussianBlur stdDeviation="40"/></filter></defs>"#,
+    );
+    for _ in 0..2_000 {
+        svg.push_str(r#"<rect width="1000" height="1000" fill="red" filter="url(#b)"/>"#);
+    }
+    svg.push_str("</svg>");
+    fs::write(&path, svg).unwrap();
+    let started = Instant::now();
+    assert_eq!(svg_error(&path), picture::PictureError::TooComplex);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// The decoder's allocation limit is its own reason, not a file size.
+#[test]
+fn a_picture_needing_more_memory_than_allowed_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.png");
+    fs::write(&path, encode(&halves(100, 100), image::ImageFormat::Png)).unwrap();
+    let error = picture::decode(
+        &path,
+        PictureKind::Png,
+        64,
+        &PreviewLimits {
+            max_decode_bytes: 1_000,
+            ..PreviewLimits::default()
+        },
+        &[],
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        picture::PictureError::NeedsMoreMemory { limit: 1_000 }
+    );
+    assert_eq!(
+        error.degrade_reason(),
+        Some(DegradeReason::NeedsMoreMemory { limit: 1_000 })
+    );
+}
+
+// --- The thumbnailer sandbox ---------------------------------------------------
+
+/// Without bubblewrap nothing is run: the kind says the sandbox is missing.
+#[test]
+fn without_bubblewrap_no_thumbnailer_is_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("a.heic");
+    let ran = dir.path().join("ran");
+    fs::write(&input, b"x").unwrap();
+    let program = Thumbnailer {
+        try_exec: None,
+        exec: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("touch '{}'", ran.display()),
+        ],
+        mime_types: vec!["image/heic".into()],
+    };
+    let result = files_preview::thumbnails::run_thumbnailer_with(
+        &dir.path().join("no-such-bwrap"),
+        &program,
+        &input,
+        128,
+        Duration::from_secs(5),
+        None,
+    );
+    assert!(
+        matches!(result, Err(files_preview::sandbox::RunError::NoSandbox(ref why)) if why.contains("not installed")),
+        "{result:?}"
+    );
+    assert!(!ran.exists(), "the program never ran outside a sandbox");
+}
+
+/// Inside the sandbox the thumbnailer sees `/usr`, its input read-only and
+/// one writable folder: not the person's files, not the network, and it
+/// cannot make a user namespace of its own.
+#[test]
+fn a_thumbnailer_sees_only_its_input_and_its_output_folder() {
+    require_sandbox!();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("photo.heic");
+    fs::write(&input, b"input").unwrap();
+    let secret = dir.path().join("secret.txt");
+    fs::write(&secret, b"private").unwrap();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home".into());
+    let script = format!(
+        r#"set -u
+fail() {{ echo "$1" > /tmp/thumbnail.png; exit 0; }}
+test "$(cat "$1")" = input || fail "input not readable"
+echo x 2>/dev/null >> "$1" && fail "input writable"
+test -e '{secret}' && fail "the person's files are visible"
+test -e '{home}' && fail "home is visible"
+touch /usr/x 2>/dev/null && fail "/usr writable"
+tail -n +3 /proc/net/dev | grep -v ' lo:' | grep -q . && fail "a network besides loopback"
+unshare -U true 2>/dev/null && fail "a user namespace could be made"
+grep -q '^Seccomp:[[:space:]]*2' /proc/self/status || fail "no seccomp filter"
+test "$(ulimit -v)" = 4194304 || fail "no address-space limit"
+echo ok > /tmp/thumbnail.png"#,
+        secret = secret.display(),
+        home = home,
+    );
+    let program = Thumbnailer {
+        try_exec: None,
+        exec: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script,
+            "thumbnailer".into(),
+            "%i".into(),
+        ],
+        mime_types: vec!["image/heic".into()],
+    };
+    let (_folder, output) = files_preview::thumbnails::run_thumbnailer(
+        &program,
+        &input,
+        128,
+        Duration::from_secs(20),
+        None,
+    )
+    .expect("the program ran");
+    assert_eq!(fs::read_to_string(&output).unwrap().trim(), "ok");
+}
+
+/// A `.jpg` that is really a HEIC, in the grid: with a thumbnailer it gets
+/// its thumbnail; with none it gets no fail marker, so it is tried again
+/// once one is installed.
+#[test]
+fn a_picture_nothing_here_can_decode_is_not_marked_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = files_preview::thumbnails::ThumbnailCache::at(dir.path().join("thumbnails"));
+    let photo = dir.path().join("exported.jpg");
+    fs::write(&photo, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
+    assert_eq!(
+        cache.make(&photo, files_preview::thumbnails::ThumbSize::Large, &[]),
+        None
+    );
+    assert_eq!(
+        cache.lookup(&photo, files_preview::thumbnails::ThumbSize::Large),
+        files_preview::thumbnails::Lookup::Missing,
+        "no fail marker"
+    );
+    require_sandbox!();
+    let made = cache.make(
+        &photo,
+        files_preview::thumbnails::ThumbSize::Large,
+        &[fake_thumbnailer(&["image/heic"])],
+    );
+    assert!(made.is_some());
+}
+
+// --- The large window's worker -----------------------------------------------
+
+/// Stepping to another file cancels the one being read, on one worker.
+#[test]
+fn the_large_window_reads_the_file_it_stops_on_and_cancels_the_rest() {
+    use files_preview::service::NewestWins;
+    let runner: NewestWins<u32, u32> = NewestWins::new("test-window", |job, cancel| {
+        if *job == 1 {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return None;
+        }
+        Some(*job * 10)
+    });
+    let first = runner.request(1);
+    std::thread::sleep(Duration::from_millis(50));
+    let second = runner.request(2);
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        answers.push(runner.wait().unwrap());
+    }
+    let first = answers.iter().find(|done| done.id == first).unwrap();
+    let second = answers.iter().find(|done| done.id == second).unwrap();
+    assert_eq!(first.output, None, "the superseded file was cancelled");
+    assert_eq!(second.output, Some(20));
+    assert_eq!(runner.live_workers(), 1);
+}
+
+/// How long the SVG limits let one drawing hold the worker, for the spec:
+/// run with `cargo test --release -p files-preview --test pictures --
+/// --ignored --nocapture measure_svg`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_svg_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let time = |name: &str, svg: String| {
+        let path = dir.path().join(name);
+        fs::write(&path, svg).unwrap();
+        let started = Instant::now();
+        let result = picture::decode(
+            &path,
+            PictureKind::Svg,
+            2048,
+            &PreviewLimits::default(),
+            &[],
+            &CancelToken::new(),
+        );
+        println!(
+            "{name}: {:?} in {:?}",
+            result.map(|decoded| decoded.image.dimensions()),
+            started.elapsed()
+        );
+    };
+    // A million small shapes, near the text limit: refused by count.
+    let mut many =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000">"#);
+    while many.len() < 8 * 1024 * 1024 - 100 {
+        many.push_str(r#"<rect width="1" height="1"/>"#);
+    }
+    many.push_str("</svg>");
+    time("million-shapes", many);
+    // Just under the element limit, each shape a small square.
+    let mut under =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000">"#);
+    for index in 0..99_000 {
+        under.push_str(&format!(
+            r#"<rect x="{}" y="{}" width="3" height="3" fill="blue"/>"#,
+            index % 1000,
+            (index / 1000) * 10
+        ));
+    }
+    under.push_str("</svg>");
+    time("ninety-nine-thousand-small-shapes", under);
+    // Plain full-size shapes up to the work limit.
+    let mut fills =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000">"#);
+    for _ in 0..70 {
+        fills.push_str(r#"<rect width="1000" height="1000" fill="red" opacity="0.5"/>"#);
+    }
+    fills.push_str("</svg>");
+    time("seventy-full-size-shapes", fills);
+    // Blurred full-size shapes up to the work limit.
+    for count in [1, 2, 3, 4, 8] {
+        let mut blur = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><defs><filter id="b" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="60"/></filter></defs>"#,
+        );
+        for _ in 0..count {
+            blur.push_str(r#"<rect width="1000" height="1000" fill="red" filter="url(#b)"/>"#);
+        }
+        blur.push_str("</svg>");
+        time(&format!("{count}-blurred-full-size-shapes"), blur);
+    }
+}
+
+/// The system's own HEIF thumbnailer through the sandbox, on a real AVIF or
+/// HEIC named by `BETTER_OS_REAL_HEIF`: run by hand with `--ignored`, since
+/// no encoder makes one in a test.
+#[test]
+#[ignore = "needs a real HEIF file and the system's heif-thumbnailer"]
+fn the_system_heif_thumbnailer_works_in_the_sandbox() {
+    let path = PathBuf::from(std::env::var_os("BETTER_OS_REAL_HEIF").expect("BETTER_OS_REAL_HEIF"));
+    let programs = files_preview::thumbnails::load_thumbnailers(&[
+        PathBuf::from("/usr/local/share"),
+        PathBuf::from("/usr/share"),
+    ]);
+    let kind = picture::kind_of(&path, None).unwrap();
+    let decoded = picture::decode(
+        &path,
+        kind,
+        512,
+        &PreviewLimits::default(),
+        &programs,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    println!("{} → {:?}", path.display(), decoded.image.dimensions());
 }

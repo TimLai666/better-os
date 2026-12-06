@@ -16,7 +16,7 @@
 //! [`crate::picture`]'s: the pane, the large preview window and the
 //! thumbnails share that one list (ticket 331).
 
-use crate::picture::{self, PictureError};
+use crate::picture;
 use crate::thumbnails::Thumbnailer;
 use crate::{
     CancelToken, DegradeReason, ImagePreview, Preview, PreviewError, PreviewProvider,
@@ -68,21 +68,9 @@ impl PreviewProvider for ImageProvider {
             &self.programs,
             cancel,
         )
-        .map_err(|error| match error {
-            PictureError::Cancelled => PreviewError::Cancelled,
-            PictureError::TooLarge { limit, actual } => {
-                PreviewError::Degraded(DegradeReason::TooLarge { limit, actual })
-            }
-            PictureError::TooManyPixels { limit, actual } => {
-                PreviewError::Degraded(DegradeReason::TooManyPixels { limit, actual })
-            }
-            PictureError::Failed(message) => {
-                PreviewError::Degraded(DegradeReason::DecodeFailed(message))
-            }
-            PictureError::Unreadable(message) => {
-                PreviewError::Degraded(DegradeReason::Unreadable(message))
-            }
-            PictureError::Unavailable => PreviewError::Degraded(DegradeReason::UnsupportedPicture),
+        .map_err(|error| match error.degrade_reason() {
+            Some(reason) => PreviewError::Degraded(reason),
+            None => PreviewError::Cancelled,
         })?;
         cancel.check()?;
         Ok(Preview::Image(ImagePreview {

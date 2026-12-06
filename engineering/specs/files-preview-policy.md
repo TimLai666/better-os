@@ -60,21 +60,89 @@ SVG renderer GPUI already links (MIT or Apache-2.0); it is given no font
 database and no access to files beside the SVG, so an SVG draws its shapes
 and nothing it would fetch.
 
+**What a drawing may cost.** An SVG is a program for the renderer, so it is
+bounded before usvg sees it, in this order (ticket 331, after review):
+
+- The file is read no further than the source limit (64 MiB).
+- An SVGZ (gzip, first bytes `1f 8b`) is unpacked here, no further than
+  8 MiB of text (`MAX_SVG_TEXT`), and refused past it ("Too large to preview
+  once unpacked"); usvg would unpack it whole (a 474 KB SVGZ took 491 MB).
+  A plain SVG is held to the same 8 MiB of text.
+- The text is parsed once without building anything, and the elements it
+  stands for are counted with every `<use>` replaced by what it names: past
+  100,000 (`MAX_SVG_ELEMENTS`) it is refused ("This drawing is too complex
+  to preview"). Ten `<use>`s each naming ten of the one before stand for
+  ten billion elements in a few hundred bytes.
+- The built tree's drawing work is estimated at the size it will be drawn:
+  each shape's area, and each filter step's area weighted 24 times, past
+  300 million pixels (`MAX_SVG_WORK`) it is refused. Drawing cannot be
+  stopped part way, so this is what bounds how long a drawing holds the
+  worker: the most work allowed drew in under two seconds at 2048 pixels in
+  a release build (70 half-transparent full-size shapes 1.9 s, two blurred
+  ones 0.9 s; a million shapes refused in 0.1 s; measured 2026-12-06 on the
+  owner's laptop, `measure_svg_limits`). A worker still drawing when the
+  selection moves on is replaced like a stuck one.
+
+The large preview window draws SVG from the same decoder, never through
+GPUI's own loader, which would unpack and build it without these limits.
+It hands GPUI only a raster picture stored upright with no more pixels than
+the limit; anything else it shows from the same decoder.
+
 HEIF/HEIC, AVIF and camera RAW are not linked. HEIC is HEVC, which is
 patent-encumbered and whose decoders are C libraries (libde265); AVIF's
 decoders are C (dav1d, libaom); RAW needs a raw developer (LibRaw). The
 project's language rule forbids adding C code, and the copyleft review has
 no entry for any of them. Instead the pane runs the thumbnailer the system
-installed for the type (`/usr/share/thumbnailers/*.thumbnailer`, the files
-GNOME and the grid's thumbnails already use: `heif-thumbnailer` from libheif
-for HEIF and AVIF, `xapp-raw-thumbnailer` for RAW on Zorin), with its words
-as a list and never a shell, in a private folder, in a process group of its
-own that is ended after ten seconds or when the selection moves on. Its PNG
-is decoded with the same limits as any other file. Where no thumbnailer for
-the type is installed, the pane says "Preview is not available for this
-kind of picture" above the information. Such a picture's own dimensions are
-not known (the thumbnailer writes a smaller picture) and the pane shows none
-rather than the thumbnail's.
+installed for the type (the `.thumbnailer` files GNOME and the grid's
+thumbnails use: `heif-thumbnailer` from libheif for HEIF and AVIF,
+`xapp-raw-thumbnailer` for RAW on Zorin). Its PNG is decoded with the same
+limits as any other file. Where no thumbnailer for the type is installed,
+the pane says "Preview is not available for this kind of picture" above the
+information. Such a picture's own dimensions are not known (the thumbnailer
+writes a smaller picture) and the pane shows none rather than the
+thumbnail's.
+
+**Which thumbnailers are trusted.** A `.thumbnailer` file names a program to
+run on every file of its types, so only these are read: in
+`<dir>/thumbnailers` of each system data directory (`XDG_DATA_DIRS`, first
+directory first), a folder and a file that are regular (not links), owned by
+root, and writable by nobody else; and only when the programs its `TryExec`
+and `Exec` name are found in `/usr/bin` or `/bin`, where the sandbox looks
+(`TryExec` by `app_catalog_core::try_exec_found`, the rule every desktop
+entry follows). That leaves out `~/.local/share/thumbnailers` and a user's
+Flatpak exports, which GNOME reads (`gnome-desktop-thumbnail.c`, the user
+data dir first): a thumbnailer the person or a program running as them could
+write is not one Better Files will run on a file from a USB stick. Each
+field code (`%u %i %o %s %%`) is replaced in one pass from the left, so a
+`%s` inside a file's name stays part of the name.
+
+**How a thumbnailer runs.** Only inside bubblewrap (`/usr/bin/bwrap`;
+`better-files` depends on `bubblewrap`), as gnome-desktop runs them
+(`gnome-desktop-thumbnail-script.c`, `add_bwrap` and `setup_seccomp`):
+`/usr` read-only with the host's `/bin`, `/lib`, `/lib64` and `/sbin` links,
+`/etc/ld.so.cache`, the fontconfig cache and `/etc/alternatives` read-only,
+and nothing else of the host; every namespace unshared, so no network but
+its own loopback; its own `/proc` and a minimal `/dev`; a cleared
+environment; the input bound read-only under a fixed name keeping its
+extension; one private, empty folder (0700, a name nobody can guess) bound
+at `/tmp` as the only writable place; gnome-desktop's seccomp filter (no
+keyrings, mounts, new user namespaces, `ptrace`, `perf_event_open`,
+`TIOCSTI`, `personality`; sockets only local, IP and netlink); and beyond
+gnome-desktop a new session, a 4 GiB address-space limit, and ten seconds,
+after which its process group is killed and the sandbox's process namespace
+dies with it. It is also ended when the selection moves on. Only a regular
+file it wrote is read back. Without bubblewrap, or where bubblewrap cannot
+make a sandbox, nothing is run and the pane says the helper program's
+sandbox cannot start. The grid's thumbnails of videos, PDFs and other types
+run the same way.
+
+The boundary that remains: the thumbnailer runs as the person, with the
+kernel's whole system-call surface but the calls above, and can read
+everything under `/usr`; a kernel bug reachable from an unprivileged user
+namespace is not stopped by any of this. It cannot read the person's files,
+write anywhere but its private folder, reach the network, or outlive its
+ten seconds. A program installed in `/usr` by a package is trusted to be
+that package's program; a thumbnailer from elsewhere is not run.
 
 **What the pane draws.** The picture is decoded on the preview worker at the
 size the pane will draw it in device pixels (the pane's width times the
@@ -110,7 +178,10 @@ waiting and says "The file did not answer within 20 seconds", with the
 information. A worker held in a read that does not return (a remote folder
 whose server went away) is left to finish on its own, and the next request
 starts a new worker, at most four of them at once, so one stuck file never
-stops the next picture from showing.
+stops the next picture from showing. The large preview window reads its
+files on the same kind of worker: a step to the next file cancels the one
+being read (a running converter or thumbnailer is ended), one worker at a
+time.
 
 ## Preview: degrade, never blank
 

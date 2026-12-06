@@ -369,6 +369,26 @@ pub const SENTENCES: &[(&str, &str, &str)] = &[
         "這張圖片的像素太多，無法預覽。",
     ),
     (
+        "files.preview.degraded.needs_more_memory",
+        "This picture needs more memory to decode than a preview may use.",
+        "解碼這張圖片需要的記憶體超過預覽的上限。",
+    ),
+    (
+        "files.preview.degraded.too_large_unpacked",
+        "This drawing is too large to preview once unpacked.",
+        "這張向量圖解壓縮後太大，無法預覽。",
+    ),
+    (
+        "files.preview.degraded.too_complex",
+        "This drawing is too complex to preview.",
+        "這張向量圖太複雜，無法預覽。",
+    ),
+    (
+        "files.preview.degraded.no_sandbox",
+        "The helper that opens this kind of picture runs only in a sandbox, and the sandbox cannot start.",
+        "開啟這種圖片的輔助程式只在沙箱裡執行，但沙箱無法啟動。",
+    ),
+    (
         "files.preview.degraded.timed_out",
         "The file did not answer in time for a preview.",
         "這個檔案沒有及時回應，無法預覽。",

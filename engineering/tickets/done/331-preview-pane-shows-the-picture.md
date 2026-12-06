@@ -88,3 +88,17 @@ and the grid's thumbnails were.
   real remote folder whose server went away (tested with a provider that
   never answers and one that sleeps past the stuck threshold), and the
   "not available" box without an installed thumbnailer (asserted by test).
+- Review of PR 46 (2026-12-06), fixed in the same branch: an SVGZ is unpacked
+  here within 8 MiB and an SVG's expanded element count and drawing work are
+  bounded before it is built or drawn (worst case allowed under two seconds,
+  measured); the large window draws SVG and anything over the pixel limit
+  through the bounded decoder too; installed thumbnailers run only in
+  bubblewrap (gnome-desktop's binds and seccomp filter, a 4 GiB address-space
+  limit, the process group killed on time-out) and only from root-owned
+  thumbnailer files whose programs are in `/usr/bin` or `/bin`, and
+  `better-files` depends on `bubblewrap`; the large window reads files on one
+  newest-wins worker that cancels the file before; field codes are filled in
+  one pass; a picture nothing here can decode gets no fail marker; the
+  decoder's allocation limit is applied (it was not, with `into_decoder`) and
+  has its own words. The grid's thumbnail lookup on the window's thread is
+  ticket 324.

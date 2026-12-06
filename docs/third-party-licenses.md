@@ -14,7 +14,7 @@ It does not replace the license text supplied by each upstream project.
 - Packages with an SPDX license expression: 986.
 - Packages with only a license-file field: 0.
 - Packages without package-level license metadata: 2.
-- `Cargo.lock` SHA-256: `fff37b4ca029b385b8d194e7497870d1529612f35083d91840d6b84eb555c774`.
+- `Cargo.lock` SHA-256: `8458d4ac9816d93ebffb48d1922d3aee832a6e82fcbf13945a4e8d51da0c65fd`.
 
 The 2 package(s) without package-level license metadata are
 listed separately below. Their pinned upstream checkout contains both

@@ -548,6 +548,18 @@ fn read_tar(reader: impl Read, entries: &mut Vec<ArchiveEntry>) -> std::io::Resu
 /// running, and killing only the first would leave the second converting
 /// (and holding the pipe) after the window gave up on it.
 pub fn run(program: &str, arguments: &[String], limit: Duration) -> Option<Vec<u8>> {
+    run_until(program, arguments, limit, None)
+}
+
+/// [`run`], also stopped (with everything it started) when `cancel` is set:
+/// the large preview window's step to the next file withdraws the work on
+/// this one.
+pub fn run_until(
+    program: &str,
+    arguments: &[String],
+    limit: Duration,
+    cancel: Option<&crate::CancelToken>,
+) -> Option<Vec<u8>> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new(program)
         .args(arguments)
@@ -570,7 +582,10 @@ pub fn run(program: &str, arguments: &[String], limit: Duration) -> Option<Vec<u
                 let output = reader.join().ok()?;
                 return status.success().then_some(output);
             }
-            Ok(None) if started.elapsed() > limit => {
+            Ok(None)
+                if started.elapsed() > limit
+                    || cancel.is_some_and(crate::CancelToken::is_cancelled) =>
+            {
                 end_group(&mut child);
                 return None;
             }
@@ -596,11 +611,12 @@ pub(crate) fn end_group(child: &mut std::process::Child) {
 }
 
 /// The number of pages `pdfinfo` reports.
-pub fn pdf_page_count(pdf: &Path) -> Option<u32> {
-    let output = run(
+pub fn pdf_page_count(pdf: &Path, cancel: Option<&crate::CancelToken>) -> Option<u32> {
+    let output = run_until(
         "pdfinfo",
         &[pdf.display().to_string()],
         Duration::from_secs(10),
+        cancel,
     )?;
     parse_page_count(&String::from_utf8_lossy(&output))
 }
@@ -613,9 +629,15 @@ pub fn parse_page_count(info: &str) -> Option<u32> {
 
 /// Renders one page (1-based) to a PNG `width` pixels wide in `folder`, and
 /// returns its path.
-pub fn render_pdf_page(pdf: &Path, page: u32, width: u32, folder: &Path) -> Option<PathBuf> {
+pub fn render_pdf_page(
+    pdf: &Path,
+    page: u32,
+    width: u32,
+    folder: &Path,
+    cancel: Option<&crate::CancelToken>,
+) -> Option<PathBuf> {
     let stem = folder.join(format!("page-{page}"));
-    run(
+    run_until(
         "pdftoppm",
         &[
             "-png".into(),
@@ -632,6 +654,7 @@ pub fn render_pdf_page(pdf: &Path, page: u32, width: u32, folder: &Path) -> Opti
             stem.display().to_string(),
         ],
         Duration::from_secs(20),
+        cancel,
     )?;
     let png = stem.with_extension("png");
     png.is_file().then_some(png)
@@ -639,11 +662,12 @@ pub fn render_pdf_page(pdf: &Path, page: u32, width: u32, folder: &Path) -> Opti
 
 /// The text of every page, from `pdftotext`, which separates pages with a
 /// form feed.
-pub fn pdf_text(pdf: &Path) -> Option<Vec<String>> {
-    let output = run(
+pub fn pdf_text(pdf: &Path, cancel: Option<&crate::CancelToken>) -> Option<Vec<String>> {
+    let output = run_until(
         "pdftotext",
         &["-layout".into(), pdf.display().to_string(), "-".into()],
         Duration::from_secs(30),
+        cancel,
     )?;
     Some(split_pages(&String::from_utf8_lossy(&output)))
 }
@@ -672,10 +696,14 @@ pub fn search_pages(pages: &[String], query: &str) -> Vec<u32> {
 
 /// Converts an office document to PDF in `folder` with LibreOffice, and
 /// returns the PDF. `None` when LibreOffice is not installed or fails.
-pub fn office_to_pdf(document: &Path, folder: &Path) -> Option<PathBuf> {
+pub fn office_to_pdf(
+    document: &Path,
+    folder: &Path,
+    cancel: Option<&crate::CancelToken>,
+) -> Option<PathBuf> {
     // A profile of its own, so a running LibreOffice is not disturbed.
     let profile = folder.join("lo-profile");
-    run(
+    run_until(
         "soffice",
         &[
             format!("-env:UserInstallation=file://{}", profile.display()),
@@ -687,6 +715,7 @@ pub fn office_to_pdf(document: &Path, folder: &Path) -> Option<PathBuf> {
             document.display().to_string(),
         ],
         Duration::from_secs(90),
+        cancel,
     )?;
     let pdf = folder.join(document.file_stem()?).with_extension("pdf");
     pdf.is_file().then_some(pdf)
@@ -957,10 +986,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let pdf = root.path().join("two.pdf");
         fs::write(&pdf, TWO_PAGE_PDF).unwrap();
-        assert_eq!(pdf_page_count(&pdf), Some(2));
-        let page = render_pdf_page(&pdf, 2, 300, root.path()).expect("a rendered page");
+        assert_eq!(pdf_page_count(&pdf, None), Some(2));
+        let page = render_pdf_page(&pdf, 2, 300, root.path(), None).expect("a rendered page");
         assert_eq!(image::image_dimensions(&page).unwrap().0, 300);
-        let pages = pdf_text(&pdf).unwrap();
+        let pages = pdf_text(&pdf, None).unwrap();
         assert_eq!(search_pages(&pages, "second"), [2]);
     }
 

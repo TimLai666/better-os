@@ -32,6 +32,7 @@ pub mod folder;
 pub mod image_provider;
 pub mod media;
 pub mod picture;
+pub mod sandbox;
 pub mod service;
 pub mod text;
 pub mod thumbnails;
@@ -201,6 +202,15 @@ pub enum DegradeReason {
     /// A picture of a kind nothing on this computer decodes: one this build
     /// does not know, or one whose installed thumbnailer is missing.
     UnsupportedPicture,
+    /// A picture whose decoder would need more memory than `limit` bytes.
+    NeedsMoreMemory { limit: u64 },
+    /// A compressed drawing (SVGZ) that unpacks to more than `limit` bytes.
+    TooLargeUnpacked { limit: u64 },
+    /// A drawing with more elements or drawing work than a preview spends.
+    TooComplex,
+    /// The picture is decoded by an installed thumbnailer, which runs only in
+    /// a sandbox, and the sandbox cannot be started; why, in words.
+    NoSandbox(String),
     /// The file did not answer within the deadline (a remote folder whose
     /// server went away). Carries the deadline, in seconds.
     TimedOut { seconds: u64 },
@@ -219,6 +229,10 @@ impl DegradeReason {
             DegradeReason::ParserFaulted => "files.preview.degraded.parser_faulted",
             DegradeReason::Unreadable(_) => "files.preview.degraded.unreadable",
             DegradeReason::UnsupportedPicture => "files.preview.degraded.unsupported_picture",
+            DegradeReason::NeedsMoreMemory { .. } => "files.preview.degraded.needs_more_memory",
+            DegradeReason::TooLargeUnpacked { .. } => "files.preview.degraded.too_large_unpacked",
+            DegradeReason::TooComplex => "files.preview.degraded.too_complex",
+            DegradeReason::NoSandbox(_) => "files.preview.degraded.no_sandbox",
             DegradeReason::TimedOut { .. } => "files.preview.degraded.timed_out",
         }
     }

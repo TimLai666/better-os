@@ -130,7 +130,7 @@ impl Thumbnails {
                                 kind.decoding() != files_preview::picture::Decoding::Installed
                             });
                         let made = if decodable {
-                            cache.make(&file, size)
+                            cache.make(&file, size, &thumbnailers)
                         } else {
                             cache.make_with(&file, &mime, size, &thumbnailers)
                         };

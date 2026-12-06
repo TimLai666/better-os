@@ -429,6 +429,14 @@ pub fn degrade_message(reason: &files_preview::DegradeReason, c: &'static Copy) 
         R::ParserFaulted => c.preview_parser_faulted.to_string(),
         R::Unreadable(_) => c.preview_unreadable.to_string(),
         R::UnsupportedPicture => c.preview_unsupported_picture.to_string(),
+        R::NeedsMoreMemory { limit } => c
+            .preview_needs_more_memory
+            .replace("{limit}", &crate::format::bytes(*limit)),
+        R::TooLargeUnpacked { limit } => c
+            .preview_too_large_unpacked
+            .replace("{limit}", &crate::format::bytes(*limit)),
+        R::TooComplex => c.preview_too_complex.to_string(),
+        R::NoSandbox(_) => c.preview_no_sandbox.to_string(),
         R::TimedOut { seconds } => c
             .preview_timed_out
             .replace("{seconds}", &seconds.to_string()),

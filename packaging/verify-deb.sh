@@ -555,8 +555,9 @@ for package_name in \
                 printf 'The Better Files desktop entry does not run the packaged binary\n' >&2
                 exit 1
             }
-            # The preview plays media through the system's GStreamer.
-            for required_dependency in libgstreamer1.0-0 gstreamer1.0-plugins-base; do
+            # The preview plays media through the system's GStreamer, and runs
+            # installed thumbnailers only in bubblewrap (ticket 331).
+            for required_dependency in libgstreamer1.0-0 gstreamer1.0-plugins-base bubblewrap; do
                 if ! printf '%s\n' "$depends" | grep -Eq "(^|,)[[:space:]]*${required_dependency}([[:space:]]|,|$)"; then
                     printf 'Better Files does not depend on %s\n' "$required_dependency" >&2
                     exit 1

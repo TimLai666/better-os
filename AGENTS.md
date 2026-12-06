@@ -815,9 +815,13 @@ GUI or dependency compiles when the relevant command was not executed.
   on a list of their own. HEIF/HEIC, AVIF and camera RAW are not linked; they
   are decoded by the thumbnailer the system installed for the type, out of
   process, and without one the pane says the picture cannot be previewed.
-  Whether `better-files` recommends those thumbnailers is the owner's
-  decision. No real HEIC or RAW file has been through it on this machine;
-  the path is tested with a stand-in thumbnailer.
+  Every installed thumbnailer, the grid's included, runs only in bubblewrap
+  (`files_preview::sandbox`, gnome-desktop's binds and seccomp filter) and
+  only from a root-owned `.thumbnailer` file; never add a path that runs one
+  outside it. Whether `better-files` recommends those thumbnailers is the
+  owner's decision. No real HEIC or RAW file has been through it on this
+  machine; the path is tested with a stand-in thumbnailer, and a real AVIF
+  went through `heif-thumbnailer`.
 - No Better Files performance claim may name Nautilus, COSMIC Files, or Windows
   File Explorer. `cargo bench -p files-gui --bench files_suite` measures Better
   Files against itself on one machine with a warm page cache, and the copy

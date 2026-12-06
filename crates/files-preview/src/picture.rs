@@ -184,10 +184,12 @@ impl PictureKind {
         self.row().decoding
     }
 
-    /// Whether the window's own image loader (GPUI's `img`) draws this kind
-    /// from its file: the formats GPUI compiles in. The large preview window
-    /// keeps zooming such a file sharply and animates a GIF; everything else
-    /// it shows from [`decode`].
+    /// Whether the window's own image loader (GPUI's `img`) may draw this
+    /// kind from its file: raster formats GPUI compiles in. The large preview
+    /// window keeps zooming such a file sharply and animates a GIF;
+    /// everything else it shows from [`decode`]. SVG is not one: GPUI's own
+    /// usvg would unpack an SVGZ and build every `<use>` without the limits
+    /// [`decode`] applies.
     pub fn window_can_draw(self) -> bool {
         matches!(
             self,
@@ -198,7 +200,6 @@ impl PictureKind {
                 | PictureKind::Webp
                 | PictureKind::Tiff
                 | PictureKind::Ico
-                | PictureKind::Svg
         )
     }
 }
@@ -239,16 +240,17 @@ pub fn is_other_picture(path: &Path, mime: Option<&str>) -> bool {
 }
 
 /// Whether the window's own image loader shows this file as it should be
-/// seen: a kind GPUI decodes, stored upright. GPUI does not read EXIF, so a
-/// phone photo stored on its side is shown from [`decode`] instead. Reads the
-/// header only.
-pub fn window_draws_as_stored(path: &Path, kind: PictureKind) -> bool {
+/// seen and within the limits: a kind GPUI decodes, stored upright, with no
+/// more pixels than `limits` allow (GPUI decodes with no limit of its own).
+/// GPUI does not read EXIF, so a phone photo stored on its side is shown
+/// from [`decode`] instead, as is anything over the limit, which [`decode`]
+/// then refuses in words. Reads the header only.
+pub fn window_draws_as_stored(path: &Path, kind: PictureKind, limits: &PreviewLimits) -> bool {
     if !kind.window_can_draw() {
         return false;
     }
     let Decoding::InProcess(stored) = kind.decoding() else {
-        // SVG has no orientation.
-        return true;
+        return false;
     };
     let format = match sniff(path) {
         Ok(Some(Sniffed::Raster(format))) => format,
@@ -256,14 +258,19 @@ pub fn window_draws_as_stored(path: &Path, kind: PictureKind) -> bool {
         _ => stored,
     };
     let Ok(file) = File::open(path) else {
-        return true;
+        return false;
     };
-    ImageReader::with_format(BufReader::new(file), format)
-        .into_decoder()
-        .and_then(|mut decoder| decoder.orientation())
-        .map_or(true, |orientation| {
-            orientation == image::metadata::Orientation::NoTransforms
-        })
+    let Ok(mut decoder) = ImageReader::with_format(BufReader::new(file), format).into_decoder()
+    else {
+        return false;
+    };
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > limits.max_image_pixels {
+        return false;
+    }
+    decoder
+        .orientation()
+        .is_ok_and(|orientation| orientation == image::metadata::Orientation::NoTransforms)
 }
 
 /// A decoded picture.
@@ -294,11 +301,47 @@ pub enum PictureError {
         limit: u64,
         actual: u64,
     },
+    /// The decoder would need more memory than `limit` bytes.
+    NeedsMoreMemory {
+        limit: u64,
+    },
+    /// A compressed drawing that unpacks to more than `limit` bytes. How
+    /// much more is not known: unpacking stopped at the limit.
+    TooLargeUnpacked {
+        limit: u64,
+    },
+    /// A drawing with more elements, or more drawing work, than a preview
+    /// may spend.
+    TooComplex,
     /// The decoder ran and refused, in its own words.
     Failed(String),
     Unreadable(String),
     /// Nothing on this computer decodes this kind.
     Unavailable,
+    /// The kind is decoded by an installed thumbnailer, which runs only in a
+    /// sandbox, and the sandbox (bubblewrap) cannot be started.
+    NoSandbox(String),
+}
+
+impl PictureError {
+    /// What the preview says for this refusal; `None` for a cancelled one,
+    /// which says nothing. The one mapping the pane and the large preview
+    /// window share.
+    pub fn degrade_reason(self) -> Option<crate::DegradeReason> {
+        use crate::DegradeReason as R;
+        Some(match self {
+            PictureError::Cancelled => return None,
+            PictureError::TooLarge { limit, actual } => R::TooLarge { limit, actual },
+            PictureError::TooManyPixels { limit, actual } => R::TooManyPixels { limit, actual },
+            PictureError::NeedsMoreMemory { limit } => R::NeedsMoreMemory { limit },
+            PictureError::TooLargeUnpacked { limit } => R::TooLargeUnpacked { limit },
+            PictureError::TooComplex => R::TooComplex,
+            PictureError::Failed(message) => R::DecodeFailed(message),
+            PictureError::Unreadable(message) => R::Unreadable(message),
+            PictureError::Unavailable => R::UnsupportedPicture,
+            PictureError::NoSandbox(reason) => R::NoSandbox(reason),
+        })
+    }
 }
 
 /// Decodes `path` as a picture of `kind`, at most `edge` pixels on its longer
@@ -417,6 +460,14 @@ fn raster(
     let mut decoder = reader
         .into_decoder()
         .map_err(|error| failure(&error, limits.max_decode_bytes))?;
+    // The allocation limit, checked here: a decoder taken with
+    // `into_decoder` applies only the limits it checks itself, and
+    // `from_decoder` allocates the whole picture without asking.
+    if decoder.total_bytes() > limits.max_decode_bytes {
+        return Err(PictureError::NeedsMoreMemory {
+            limit: limits.max_decode_bytes,
+        });
+    }
     // A file whose orientation cannot be read is shown as it is stored.
     let orientation = decoder
         .orientation()
@@ -466,6 +517,143 @@ pub fn shrink(image: DynamicImage, edge: u32) -> DynamicImage {
     image.resize(edge, edge, FilterType::Triangle)
 }
 
+/// The most text a drawing may be, unpacked from SVGZ or not.
+pub const MAX_SVG_TEXT: u64 = 8 * 1024 * 1024;
+/// The most elements a drawing may stand for, every `<use>` expanded.
+pub const MAX_SVG_ELEMENTS: u64 = 100_000;
+/// The most drawing work, in pixels touched at the size drawn: each shape's
+/// area, and each filter step's area times [`FILTER_WEIGHT`], summed. Bounds
+/// how long one preview holds the worker, which a drawing cannot be stopped
+/// in the middle of: at 2048 pixels, in a release build on the owner's
+/// laptop, the most work allowed drew in about two seconds (measured
+/// 2026-12-06, `measure_svg_limits`).
+pub const MAX_SVG_WORK: f64 = 300_000_000.0;
+/// What one pixel of one filter step costs against a plain fill: a full-size
+/// blur at 2048 pixels took 0.33 to 0.68 s where a fill takes about 27 ms.
+pub const FILTER_WEIGHT: f64 = 24.0;
+
+/// The drawing's text: read no further than the source limit, unpacked
+/// (SVGZ) no further than [`MAX_SVG_TEXT`].
+fn svg_text(path: &Path, limits: &PreviewLimits) -> Result<String, PictureError> {
+    let unreadable = |error: std::io::Error| PictureError::Unreadable(error.to_string());
+    let file = File::open(path).map_err(unreadable)?;
+    let mut raw = Vec::new();
+    file.take(limits.max_source_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(unreadable)?;
+    if raw.len() as u64 > limits.max_source_bytes {
+        let actual = std::fs::metadata(path).map_or(raw.len() as u64, |meta| meta.len());
+        return Err(PictureError::TooLarge {
+            limit: limits.max_source_bytes,
+            actual,
+        });
+    }
+    let text = if raw.starts_with(&[0x1f, 0x8b]) {
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(raw.as_slice())
+            .take(MAX_SVG_TEXT + 1)
+            .read_to_end(&mut unpacked)
+            .map_err(|_| PictureError::Failed("the compressed drawing is damaged".to_string()))?;
+        if unpacked.len() as u64 > MAX_SVG_TEXT {
+            return Err(PictureError::TooLargeUnpacked {
+                limit: MAX_SVG_TEXT,
+            });
+        }
+        unpacked
+    } else {
+        if raw.len() as u64 > MAX_SVG_TEXT {
+            return Err(PictureError::TooLarge {
+                limit: MAX_SVG_TEXT,
+                actual: raw.len() as u64,
+            });
+        }
+        raw
+    };
+    String::from_utf8(text)
+        .map_err(|_| PictureError::Failed("the drawing is not UTF-8 text".to_string()))
+}
+
+/// How many elements the drawing stands for once each `<use>` is replaced
+/// by what it names, counted without expanding anything: a few `<use>`s
+/// naming each other multiply, and usvg would build every copy.
+fn expanded_elements(text: &str) -> Result<u64, PictureError> {
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        nodes_limit: u32::try_from(MAX_SVG_ELEMENTS * 4).unwrap_or(u32::MAX),
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document =
+        roxmltree::Document::parse_with_options(text, options).map_err(|error| match error {
+            roxmltree::Error::NodesLimitReached => PictureError::TooComplex,
+            other => PictureError::Failed(other.to_string()),
+        })?;
+    let by_id: std::collections::HashMap<&str, roxmltree::NodeId> = document
+        .descendants()
+        .filter_map(|node| node.attribute("id").map(|id| (id, node.id())))
+        .collect();
+    let mut sizes: std::collections::HashMap<roxmltree::NodeId, u64> =
+        std::collections::HashMap::new();
+    // Children before parents, so every size a node needs is known; a
+    // `<use>` naming something not yet sized (an ancestor, a loop) counts as
+    // the limit, which refuses it.
+    for node in document
+        .root()
+        .descendants()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if !node.is_element() {
+            continue;
+        }
+        let mut size: u64 = 1;
+        for child in node.children().filter(roxmltree::Node::is_element) {
+            size = size.saturating_add(sizes.get(&child.id()).copied().unwrap_or(0));
+        }
+        if node.tag_name().name() == "use" {
+            let href = node
+                .attributes()
+                .find(|attribute| attribute.name() == "href")
+                .map(|attribute| attribute.value().trim_start_matches('#'));
+            if let Some(target) = href.and_then(|id| by_id.get(id)) {
+                size =
+                    size.saturating_add(sizes.get(target).copied().unwrap_or(MAX_SVG_ELEMENTS + 1));
+            }
+        }
+        sizes.insert(node.id(), size);
+    }
+    Ok(sizes
+        .get(&document.root_element().id())
+        .copied()
+        .unwrap_or(0))
+}
+
+/// The drawing work of a tree drawn at `scale`, in pixels touched.
+fn drawing_work(group: &resvg::usvg::Group, scale: f32) -> f64 {
+    let area = |rect: resvg::usvg::Rect| {
+        f64::from(rect.width().max(1.0) * scale) * f64::from(rect.height().max(1.0) * scale)
+    };
+    let mut work = 0.0;
+    for filter in group.filters() {
+        let region = filter.rect();
+        let pixels = f64::from(region.width() * scale) * f64::from(region.height() * scale);
+        work += pixels * filter.primitives().len() as f64 * FILTER_WEIGHT;
+    }
+    if group.clip_path().is_some() || group.mask().is_some() {
+        work += area(group.abs_bounding_box());
+    }
+    for child in group.children() {
+        work += match child {
+            resvg::usvg::Node::Group(inner) => drawing_work(inner, scale),
+            other => area(other.abs_bounding_box()),
+        };
+        if work > MAX_SVG_WORK {
+            break;
+        }
+    }
+    work
+}
+
 fn vector(
     path: &Path,
     edge: u32,
@@ -473,12 +661,12 @@ fn vector(
     cancel: &CancelToken,
 ) -> Result<Decoded, PictureError> {
     use resvg::{tiny_skia, usvg};
-    let data = std::fs::read(path).map_err(|error| PictureError::Unreadable(error.to_string()))?;
-    if data.len() as u64 > limits.max_source_bytes {
-        return Err(PictureError::TooLarge {
-            limit: limits.max_source_bytes,
-            actual: data.len() as u64,
-        });
+    let text = svg_text(path, limits)?;
+    if expanded_elements(&text)? > MAX_SVG_ELEMENTS {
+        return Err(PictureError::TooComplex);
+    }
+    if cancel.is_cancelled() {
+        return Err(PictureError::Cancelled);
     }
     // Nothing an SVG names outside itself is fetched: no file beside it, no
     // embedded raster it would hand to another decoder.
@@ -490,7 +678,7 @@ fn vector(
         },
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_data(&data, &options)
+    let tree = usvg::Tree::from_str(&text, &options)
         .map_err(|error| PictureError::Failed(error.to_string()))?;
     if cancel.is_cancelled() {
         return Err(PictureError::Cancelled);
@@ -501,6 +689,9 @@ fn vector(
         return Err(PictureError::Failed("the drawing has no size".to_string()));
     }
     let scale = edge as f32 / longest;
+    if drawing_work(tree.root(), scale) > MAX_SVG_WORK {
+        return Err(PictureError::TooComplex);
+    }
     let width = ((size.width() * scale).round() as u32).clamp(1, edge);
     let height = ((size.height() * scale).round() as u32).clamp(1, edge);
     let mut pixmap = tiny_skia::Pixmap::new(width, height)
@@ -551,19 +742,23 @@ fn installed(
     cancel: &CancelToken,
 ) -> Result<Decoded, PictureError> {
     let program = program_for(kind, programs).ok_or(PictureError::Unavailable)?;
-    let output = run_thumbnailer(program, path, edge, THUMBNAILER_TIMEOUT, Some(cancel));
-    if cancel.is_cancelled() {
-        return Err(PictureError::Cancelled);
-    }
-    let Some((_folder, png)) = output else {
-        return Err(PictureError::Failed(format!(
-            "{} did not make a picture",
-            program
-                .exec
-                .first()
-                .map_or("the thumbnailer", String::as_str)
-        )));
+    let png = match run_thumbnailer(program, path, edge, THUMBNAILER_TIMEOUT, Some(cancel)) {
+        Ok(made) => made,
+        Err(crate::sandbox::RunError::Cancelled) => return Err(PictureError::Cancelled),
+        Err(crate::sandbox::RunError::NoSandbox(reason)) => {
+            return Err(PictureError::NoSandbox(reason));
+        }
+        Err(crate::sandbox::RunError::Failed) => {
+            return Err(PictureError::Failed(format!(
+                "{} did not make a picture",
+                program
+                    .exec
+                    .first()
+                    .map_or("the thumbnailer", String::as_str)
+            )));
+        }
     };
+    let (_folder, png) = png;
     // The thumbnailer's picture is decoded like any other file, and the
     // picture's own size is not claimed from it.
     let mut decoded = raster(&png, ImageFormat::Png, edge, limits, cancel)?;
@@ -574,10 +769,9 @@ fn installed(
 
 fn failure(error: &image::ImageError, limit: u64) -> PictureError {
     match error {
-        image::ImageError::Limits(_) => PictureError::TooLarge {
-            limit,
-            actual: limit,
-        },
+        // The decoder does not say how much it wanted, so the refusal says
+        // only what was allowed.
+        image::ImageError::Limits(_) => PictureError::NeedsMoreMemory { limit },
         // A file that ends early is a broken picture; any other failure to
         // read is the file, not its content.
         image::ImageError::IoError(io) if io.kind() != std::io::ErrorKind::UnexpectedEof => {

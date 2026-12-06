@@ -7,6 +7,9 @@ license.workspace = true
 
 [dependencies]
 app-catalog-core.workspace = true
+# The installed thumbnailers' programs are found the way every desktop
+# entry's are (`HostProbe`, `try_exec_found`).
+app-catalog-platform.workspace = true
 # The one `file://` spelling (better_core::uri).
 better-core.workspace = true
 thiserror.workspace = true
@@ -26,6 +29,9 @@ image = { version = "0.25", default-features = false, features = [
 # SVG, drawn by the renderer GPUI already links (MIT or Apache-2.0), with no
 # fonts and no raster decoders of its own.
 resvg = { version = "0.46", default-features = false }
+# Counts what an SVG stands for, every `<use>` expanded, before usvg builds
+# it; the same XML parser usvg uses (already in the lockfile).
+roxmltree = "0.21"
 
 # The shared thumbnail cache names a thumbnail by the MD5 of the file's URI
 # and keeps the file's mtime in a PNG text chunk (freedesktop thumbnail

@@ -1075,7 +1075,13 @@ PACKAGE_DATA=(
 # the libraries it links (libgstreamer1.0-0, libgstreamer-plugins-base1.0-0);
 # the base plugins are named here because nothing links them: playbin, the
 # format converters and the common demuxers are plugins, loaded at run time.
-PACKAGE_DEPENDS=("$GRAPHICS_DEPENDS" "gstreamer1.0-plugins-base")
+#
+# bubblewrap is a Depends (ticket 331): every installed thumbnailer (HEIF,
+# AVIF and RAW pictures in the preview, videos and PDFs in the grid) runs
+# only inside it, and without it none runs at all. It is small, in Ubuntu
+# main on 22.04 and 24.04, and already on every GNOME desktop, whose own
+# thumbnailing depends on it.
+PACKAGE_DEPENDS=("$GRAPHICS_DEPENDS" "gstreamer1.0-plugins-base" "bubblewrap")
 PACKAGE_RECOMMENDS="udisks2"
 # `defaults_platform::bus_activation::exec_for`'s line; verify-deb.sh and
 # `crates/defaults-platform` hold the two together.
